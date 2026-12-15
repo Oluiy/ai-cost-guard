@@ -1,19 +1,17 @@
 #!/bin/sh
-# Installs the fitguard CLI: detects OS/arch, downloads the matching
-# GoReleaser archive from GitHub Releases, verifies it against the
-# published checksums, and installs the binary.
+# Installs fitguard: downloads the release archive for this OS and CPU,
+# checks it against the published checksums, and installs the binary.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Oluiy/ai-cost-guard/main/install.sh | sh
 #
-# Env overrides:
+# Settings (environment variables):
 #   VERSION      release tag to install, e.g. v0.2.0 (default: latest)
-#   INSTALL_DIR  where the binary is placed (default: /usr/local/bin)
-#   BASE_URL     release asset base URL (default: GitHub releases for this
-#                repo; overridable for testing against a local server)
+#   INSTALL_DIR  where the binary goes (default: /usr/local/bin)
+#   BASE_URL     where releases are downloaded from (default: this repo's
+#                GitHub releases; change it to test against a local server)
 #
-# POSIX sh, not bash: this runs via `curl | sh` on whatever shell that
-# invokes, which on some systems (Debian, Alpine) is dash, not bash.
+# Plain POSIX sh, not bash: `curl | sh` runs dash on Debian and Alpine.
 
 set -eu
 
@@ -40,9 +38,8 @@ detect_arch() {
   esac
 }
 
-# Resolves the "latest" tag without requiring jq: GitHub's API response
-# has `"tag_name": "vX.Y.Z"` on its own line, so a plain grep/cut pulls it
-# out without a JSON parser as a dependency.
+# Finds the latest tag without jq. GitHub's response puts
+# `"tag_name": "vX.Y.Z"` on its own line, so grep and cut are enough.
 latest_version() {
   curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
     | grep '"tag_name":' \
@@ -109,10 +106,8 @@ need_cmd() {
   esac
 }
 
-# Computes the archive's sha256 with whichever tool is available (GNU
-# coreutils has sha256sum; macOS ships shasum instead) and checks it
-# against the line for this exact filename in checksums.txt, so a
-# corrupted or tampered download is rejected before it's ever executed.
+# Rejects a corrupted or tampered download before anything runs it.
+# Linux has sha256sum; macOS has shasum instead.
 verify_checksum() {
   dir="$1"
   file="$2"
@@ -128,10 +123,8 @@ verify_checksum() {
   [ "$expected" = "$actual" ] || die "checksum mismatch for ${file}: expected ${expected}, got ${actual}"
 }
 
-# Writes straight to INSTALL_DIR if it's writable; otherwise re-runs the
-# move through sudo, so this works both for a user-owned dir (e.g.
-# ~/.local/bin) and the root-owned default (/usr/local/bin) without
-# assuming which one applies.
+# Uses sudo only when INSTALL_DIR isn't writable, so a directory you own
+# (~/.local/bin) needs no password and /usr/local/bin still works.
 install_binary() {
   src="$1"
   mkdir -p "$INSTALL_DIR" 2>/dev/null || true

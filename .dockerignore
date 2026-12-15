@@ -1,0 +1,17 @@
+# Keeps secrets, databases and local scratch folders out of `docker build`.
+# They never reach the final image, but they would reach the build stage,
+# its cache, and any remote builder.
+.git
+.idari
+config.yaml
+config.*.yaml
+!config.example.yaml
+*.env
+.env*
+*.db
+*.db-*
+sqlite_style/
+nk_test/
+docs copy/
+dist/
+.DS_Store

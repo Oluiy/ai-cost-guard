@@ -7,17 +7,54 @@ on:
 
 permissions:
   contents: write
-  # Pushing the container image to ghcr.io/oluiy/fitguard.
+  # To push the image to ghcr.io/oluiy/fitguard.
   packages: write
 
 jobs:
+  # Nothing is published unless the tag matches npm and the tests pass.
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: pw
+          POSTGRES_DB: fitguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      FITGUARD_TEST_POSTGRES_URL: postgres://postgres:pw@localhost:5432/fitguard?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      # npm's postinstall downloads the release named after package.json's
+      # version. If they differ, every npm install fails.
+      - name: Tag matches npm package version
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          pkg="$(node -p "require('./npm/package.json').version")"
+          if [ "$tag" != "$pkg" ]; then
+            echo "tag $tag does not match npm/package.json version $pkg" >&2
+            exit 1
+          fi
+      - run: go vet ./...
+      - run: go test ./... -race
+
   goreleaser:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          # GoReleaser generates the release changelog from git log, which
-          # needs full history, not the default single-commit checkout.
+          # The changelog is built from git log, so fetch all history.
           fetch-depth: 0
 
       - uses: actions/setup-go@v5
@@ -25,8 +62,7 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # GoReleaser builds one image per architecture with buildx, and
-      # pushes to GHCR, so it needs buildx set up and a registry login.
+      # GoReleaser builds the images with buildx and pushes them to GHCR.
       - uses: docker/setup-buildx-action@v3
 
       - uses: docker/login-action@v3
@@ -42,3 +78,12 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Run the image just published, so a broken one fails here, not for
+      # the first user who pulls it.
+      - name: Smoke-test the published image
+        run: |
+          want="${GITHUB_REF_NAME#v}"
+          got="$(docker run --rm "ghcr.io/oluiy/fitguard:${want}" --version)"
+          echo "$got"
+          case "$got" in *"$want"*) ;; *) echo "image reports '$got', expected $want" >&2; exit 1;; esac

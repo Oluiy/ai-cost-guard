@@ -20,7 +20,7 @@ builds:
       - amd64
       - arm64
     ignore:
-      # Not a requested target, and not a real platform anyone runs.
+      # Not supported. npm/scripts/platform.js lists the same gap.
       - goos: windows
         goarch: arm64
     ldflags:
@@ -30,9 +30,8 @@ archives:
   - id: fitguard
     ids:
       - fitguard
-    # install.sh and the npm postinstall script both build this exact
-    # name to know what to download, so it's fixed here rather than left
-    # to GoReleaser's default template.
+    # install.sh and npm/scripts/platform.js build this exact name to
+    # find the download. Change all three together.
     name_template: "fitguard_{{ .Os }}_{{ .Arch }}"
     formats: ["tar.gz"]
     format_overrides:
@@ -42,10 +41,8 @@ archives:
       - LICENSE
       - README.md
 
-# Container image, published to GHCR on every release tag, as one multi-arch
-# image built from the same binaries as the archives above (see
-# Dockerfile.release). `docker pull ghcr.io/oluiy/fitguard` picks the right
-# architecture on its own.
+# One multi-arch image on GHCR, made from the same binaries as the
+# archives (see Dockerfile.release). Docker picks the right architecture.
 dockers_v2:
   - id: fitguard
     ids: [fitguard]
@@ -54,7 +51,7 @@ dockers_v2:
       - "ghcr.io/oluiy/fitguard"
     tags:
       - "{{ .Version }}"
-      # A prerelease tag (v0.2.0-rc1) must not move "latest".
+      # Empty for a prerelease (v0.2.0-rc1), so "latest" stays on a stable release.
       - "{{ if not .Prerelease }}latest{{ end }}"
     platforms:
       - linux/amd64
@@ -67,8 +64,7 @@ dockers_v2:
       "org.opencontainers.image.licenses": "Apache-2.0"
 
 checksum:
-  # A fixed name (no version in it) so install.sh doesn't need to know
-  # the release tag to find the checksum file.
+  # No version in the name, so install.sh and npm can always find it.
   name_template: "checksums.txt"
 
 changelog:

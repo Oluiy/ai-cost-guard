@@ -1,17 +1,15 @@
 "use strict";
-// Shared between postinstall.js (downloads the binary) and bin/cli.js
-// (runs it), so the two can never disagree on where it lives or what
-// GoReleaser named it.
+// Used by postinstall.js (downloads the binary) and bin/cli.js (runs it),
+// so both agree on the file name and where it lives.
 
 const path = require("path");
 
-// Node's process.platform/arch values vs. GoOS/GoArch, which is what
-// .goreleaser.yaml's archive name_template uses (fitguard_<os>_<arch>).
+// Node's names to Go's names. Archive names use Go's
+// (fitguard_<os>_<arch>, see .goreleaser.yaml).
 const OS_MAP = { darwin: "darwin", linux: "linux", win32: "windows" };
 const ARCH_MAP = { x64: "amd64", arm64: "arm64" };
 
-// Must match .goreleaser.yaml's `ignore:` list: every GOOS/GOARCH pair
-// that isn't built has no release asset to download.
+// Must match `ignore:` in .goreleaser.yaml. These have no download.
 const UNSUPPORTED = new Set(["windows/arm64"]);
 
 function resolvePlatform() {

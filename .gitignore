@@ -9,9 +9,10 @@ nk_test/
 
 # Private working notes: known gaps, blockers, todo. Not for publication.
 DOCS.md
+WHATS-CHANGED.md
+FITGUARD-REVIEW.md
 dashboard-ui/node_modules/
 dashboard-ui/dist/
-GITHUB-SPONSORS-AI-COST-GUARD.md
 app_built.md
 sqlite_style/
 docs copy/

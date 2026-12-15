@@ -1,12 +1,10 @@
 #!/usr/bin/env node
 "use strict";
-// Downloads the fitguard binary matching this machine from GitHub
-// Releases, verifies it against the published checksums (same check
-// install.sh does), and extracts it into npm/dist/. No dependencies:
-// https (built-in) for the download, and the system `tar` for
-// extraction — present by default on macOS, Linux, and Windows 10+
-// (bsdtar, which also opens .zip), so there's nothing extra to install
-// just to install this.
+// Downloads the fitguard binary for this machine from GitHub Releases,
+// checks it against the published checksums like install.sh does, and
+// unpacks it into dist/. No dependencies: Node's own https, and the
+// system tar, which macOS, Linux and Windows 10+ all have (Windows'
+// tar also opens .zip).
 
 const fs = require("fs");
 const path = require("path");
@@ -19,8 +17,8 @@ const { resolvePlatform, archiveName, binDir, binPath } = require("./platform");
 const pkg = require("../package.json");
 
 const REPO = "Oluiy/ai-cost-guard";
-// The npm package version and the git tag are kept in lockstep (1.2.3 <-> v1.2.3),
-// so there's one version number to bump per release rather than two to keep in sync.
+// The release tag is the package version with a "v" (1.2.3 -> v1.2.3).
+// release.yml refuses to publish a tag that doesn't match.
 const VERSION = process.env.FITGUARD_VERSION || `v${pkg.version}`;
 const BASE_URL =
   process.env.FITGUARD_BASE_URL || `https://github.com/${REPO}/releases/download`;
@@ -29,9 +27,8 @@ function get(url, redirects) {
   redirects = redirects || 0;
   return new Promise((resolve, reject) => {
     if (redirects > 5) return reject(new Error(`too many redirects fetching ${url}`));
-    // GitHub always serves https, but FITGUARD_BASE_URL is also the hook
-    // this postinstall step is tested against locally, so the transport
-    // follows the URL rather than being hardcoded to https.
+    // GitHub is always https, but tests point FITGUARD_BASE_URL at a
+    // local http server.
     const transport = url.startsWith("http://") ? http : https;
     transport
       .get(url, { headers: { "User-Agent": "fitguard-npm-installer" } }, (res) => {
@@ -89,9 +86,8 @@ async function main() {
   fs.writeFileSync(archivePath, archiveBuf);
 
   console.log("fitguard: extracting...");
-  // bsdtar (macOS/BSD tar, and Windows 10 1803+'s tar.exe) opens .zip
-  // through the same `tar -xf`, so this one call covers every platform
-  // this package targets without a separate zip codepath.
+  // The tar on macOS and Windows 10+ also opens .zip, so one call covers
+  // every platform.
   execFileSync("tar", ["-xf", archivePath, "-C", dist, "fitguard" + (goos === "windows" ? ".exe" : "")], {
     stdio: "inherit",
   });

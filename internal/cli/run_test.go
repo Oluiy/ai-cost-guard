@@ -3,8 +3,10 @@ package cli
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/valyala/fasthttp"
 )
 
 // maskRedisURL exists specifically to keep a Redis password out of logs —
@@ -60,5 +62,21 @@ func TestProxyHeader_SetWhenTrustedProxiesConfigured(t *testing.T) {
 	got := proxyHeader([]string{"127.0.0.1"})
 	if got != fiber.HeaderXForwardedFor {
 		t.Errorf("proxyHeader = %q, want %q", got, fiber.HeaderXForwardedFor)
+	}
+}
+
+// Uploads get the long read timeout; everything else keeps the short one.
+func TestUploadTimeouts_OnlyUploadsGetLonger(t *testing.T) {
+	for path, want := range map[string]time.Duration{
+		"/v1/audio/transcriptions": uploadReadTimeout,
+		"/v1/files":                uploadReadTimeout,
+		"/v1/chat/completions":     0,
+		"/dashboard/login":         0,
+	} {
+		var h fasthttp.RequestHeader
+		h.SetRequestURI(path)
+		if got := uploadTimeouts(&h).ReadTimeout; got != want {
+			t.Errorf("%s: ReadTimeout = %v, want %v", path, got, want)
+		}
 	}
 }

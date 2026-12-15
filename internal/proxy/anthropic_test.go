@@ -207,14 +207,10 @@ func TestSplitResponseBlocks_EmptyToolUseInputDefaultsToEmptyObject(t *testing.T
 	}
 }
 
-// TestRelay_ToolCallArgumentsStreamIncrementally verifies the fix for
-// batched-not-incremental streaming: each input_json_delta fragment is
-// relayed to the client as its own SSE chunk as it arrives, rather than
-// being buffered and sent as one complete chunk when the block closes.
-// It also verifies that a text block sandwiched between two tool_use
-// blocks doesn't throw off the tool_calls[].index the client keys its
-// reconstruction on (that index counts tool calls only, not content
-// blocks in general).
+// TestRelay_ToolCallArgumentsStreamIncrementally checks that each
+// input_json_delta fragment is sent as its own chunk, not buffered until
+// the block closes, and that a text block between two tool_use blocks
+// does not shift tool_calls[].index (it counts tool calls only).
 func TestRelay_ToolCallArgumentsStreamIncrementally(t *testing.T) {
 	sse := []string{
 		event("message_start", `{"message":{"usage":{"input_tokens":10}}}`),
@@ -264,7 +260,7 @@ func TestRelay_ToolCallArgumentsStreamIncrementally(t *testing.T) {
 		t.Errorf("fragments were batched into one chunk instead of streamed incrementally: %s", out)
 	}
 	// The second tool call (after an intervening text block) must be
-	// addressed as tool_calls[].index 1, not 0 — otherwise a client
+	// addressed as tool_calls[].index 1, not 0. Otherwise a client
 	// reconstructing by index merges it into the first tool call. (Map
 	// keys marshal alphabetically, hence "id" before "index" below.)
 	if !strings.Contains(out, `"id":"call_2","index":1,"type":"function"`) {
@@ -279,11 +275,9 @@ func event(eventType, data string) string {
 	return "event: " + eventType + "\ndata: " + data + "\n\n"
 }
 
-// TestAnthropicProvider_MediaEndpointsAllError confirms Anthropic's three
-// new Provider methods are deliberate, permanent "not supported" errors —
-// Anthropic has no image generation or audio API of any kind, unlike
-// Embeddings (also unsupported, but only because Anthropic just doesn't
-// happen to offer it — same shape either way).
+// TestAnthropicProvider_MediaEndpointsAllError confirms the image and
+// audio methods return a clear "not supported" error: Anthropic has no
+// such APIs.
 func TestAnthropicProvider_MediaEndpointsAllError(t *testing.T) {
 	p := NewAnthropicProvider("https://api.anthropic.com/v1", "test-key")
 	ctx := context.Background()

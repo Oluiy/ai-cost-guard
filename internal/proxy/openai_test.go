@@ -83,10 +83,8 @@ func TestOpenAICompatProvider_GroqExcludesImages(t *testing.T) {
 }
 
 // TestOpenAICompatProvider_GroqTranscriptionNotExcluded confirms
-// transcription (unlike images/speech) is NOT gated by Kind — Groq's
-// Whisper models are GA, so AudioTranscription must build a request
-// rather than short-circuit to a "not supported" error the way
-// ImageGeneration/AudioSpeech do above.
+// transcription is NOT blocked for Groq: its Whisper models are GA, so
+// AudioTranscription must send a request, not return "not supported".
 func TestOpenAICompatProvider_GroqTranscriptionNotExcluded(t *testing.T) {
 	p := NewOpenAICompatProvider("http://127.0.0.1:0", "test-key", "groq") // unreachable on purpose
 	ctx := context.Background()

@@ -14,18 +14,11 @@ import (
 	"testing"
 )
 
-// Wire-contract tests for the image/audio paths that require real
-// translation (Gemini's Interactions API, Together's differently-spelled
-// image parameters). A stub server stands in for the provider and asserts
-// the outbound request matches what that provider's own docs specify,
-// then replies with a documented-shape response so the parsing side is
-// exercised too.
-//
-// This is deliberately not a substitute for one real call against a live
-// key — a stub can only prove the code matches the documented contract,
-// not that the docs match the provider's actual behavior. What it does
-// buy is that the contract can't silently drift later: a regression in
-// the translation fails here instead of at a customer's first request.
+// Wire-contract tests for the image and audio paths that translate
+// requests (Gemini's Interactions API, Together's image options). A stub
+// server checks the outgoing request against the provider's docs and
+// replies in the documented shape. This proves the code matches the docs,
+// not that the docs match the real API: one live call is still needed.
 
 func stubProvider(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Helper()
@@ -173,7 +166,7 @@ func TestTogetherImageGeneration_WireContract(t *testing.T) {
 
 // TestTogetherAudioTranscription_WireContract confirms the multipart
 // upload carries Together's real catalog id, not FitGuard's routing-safe
-// alias — the alias would 404 upstream.
+// alias. The alias would 404 upstream.
 func TestTogetherAudioTranscription_WireContract(t *testing.T) {
 	var gotPath, gotModel, gotFilename string
 

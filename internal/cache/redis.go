@@ -1,3 +1,7 @@
+// RedisCache keeps cached responses in Redis under fitguard:cache:<key>,
+// so every instance shares them. Redis expires entries itself. Any Redis
+// error on Get counts as a miss.
+
 package cache
 
 import (
@@ -13,8 +17,8 @@ type RedisCache struct {
 	prefix string
 }
 
-// NewRedisCache connects to a Redis instance at the given URL
-// (e.g. "redis://localhost:6379/0").
+// NewRedisCache connects to Redis at url, such as
+// "redis://localhost:6379/0", and fails if it can't be reached.
 func NewRedisCache(url string) (*RedisCache, error) {
 	opts, err := redis.ParseURL(url)
 	if err != nil {

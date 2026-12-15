@@ -1,3 +1,8 @@
+// The Handler and the /v1/chat/completions endpoint: auth, cache, budget,
+// fallback across providers, then cost logging. Streaming lives in
+// chatCompletionsStream below. Provider base URLs default in New. Every log
+// row goes through logRecord.
+
 package proxy
 
 import (
@@ -19,19 +24,17 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
-// backgroundOpTimeout bounds cache writes and cost-log inserts that run
-// after the response is sent, so a stuck disk or Redis can't hang forever.
+// backgroundOpTimeout bounds cache writes and log inserts, so a stuck disk
+// or Redis can't hang a request.
 const backgroundOpTimeout = 5 * time.Second
 
-// Handler wires together auth, caching, budgets, routing/fallback,
-// provider translation, and cost logging for the chat completions
-// endpoint.
+// Handler serves every /v1 endpoint. It holds the config, the cache, the
+// budget enforcer, the log store and one Provider per configured provider.
 type Handler struct {
 	Cfg *config.Config
-	// Settings holds the knobs the dashboard can change while running
-	// (cache, fallback, per-user budgets). Read only through its
-	// accessors — Cfg's copies of these fields are not safe to read
-	// directly once Settings exists.
+	// Settings holds what the dashboard can change at runtime (keys,
+	// cache, fallback, budgets). Read those through Settings only: the
+	// copies in Cfg go stale and reading them races with updates.
 	Settings  *config.Settings
 	Cache     cache.Cache
 	Budget    budget.Enforcer
@@ -39,8 +42,8 @@ type Handler struct {
 	Providers map[string]Provider
 }
 
-// New builds a Handler, constructing one Provider per configured entry in
-// cfg.Providers.
+// New builds a Handler with one Provider per entry in cfg.Providers. A
+// provider name it doesn't recognise is treated as OpenAI-compatible.
 func New(cfg *config.Config, settings *config.Settings, c cache.Cache, enforcer budget.Enforcer, store *logging.Store) *Handler {
 	providers := make(map[string]Provider, len(cfg.Providers))
 	for name, p := range cfg.Providers {
@@ -80,13 +83,11 @@ func errorJSON(message, typ string) fiber.Map {
 	return fiber.Map{"error": fiber.Map{"message": message, "type": typ}}
 }
 
-// authenticate resolves the caller's user_id from their Authorization
-// header against configured virtual keys. With no keys configured,
-// fitguard is single-tenant: every caller is "default".
+// authenticate maps the Bearer key to a user_id. With no keys configured,
+// FitGuard is single-tenant and every caller is "default".
 func (h *Handler) authenticate(c *fiber.Ctx) (userID string, ok bool) {
-	// Read through Settings, not h.Cfg: keys are runtime-mutable (the
-	// dashboard issues them, another instance may have), and reading the
-	// map directly raced with those writes and never saw a reload.
+	// Keys change at runtime (the dashboard issues them), so read them
+	// through Settings, never h.Cfg.
 	if !h.Settings.HasKeys() {
 		return "default", true
 	}
@@ -119,8 +120,9 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(errorJSON("\"model\" is required", "invalid_request_error"))
 	}
 
-	// "user" and "stream" don't affect the response, so a streaming and
-	// non-streaming request for the same prompt hit the same cache entry.
+	// "user" and "stream" don't change the answer, so they are left out of
+	// the key: a streamed and a plain request for the same prompt share
+	// one cache entry.
 	cacheKeyPayload := map[string]any{}
 	for k, v := range parsed {
 		if k == "user" || k == "stream" {
@@ -128,11 +130,10 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		}
 		cacheKeyPayload[k] = v
 	}
-	cacheKey := cache.Key(model, cacheKeyPayload)
+	cacheKey := cache.Key(userID, model, cacheKeyPayload)
 	// A request that runs a provider-side tool (web search, code
-	// execution...) isn't a pure function of its body: serving a cached
-	// answer would hand back old search results as current. An empty key
-	// means "don't read or write the cache" for this request.
+	// execution) can't be cached: a cached web search is old results
+	// served as current. An empty key means "skip the cache".
 	toolsRequested := serverToolsRequested(model, parsed)
 	if toolsRequested {
 		cacheKey = ""
@@ -142,8 +143,8 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		return h.chatCompletionsStream(c, userID, model, rawBody, parsed, cacheKey, toolsRequested, start)
 	}
 
-	// 1. Cache lookup, before budget: a hit costs nothing, so there's
-	// nothing to gate.
+	// 1. Cache before budget: a hit costs nothing, so there is nothing to
+	// gate.
 	if cacheKey != "" && h.Settings.CacheEnabled() && h.Cache != nil {
 		if cached, ok := h.Cache.Get(c.Context(), cacheKey); ok {
 			h.logRequest(userID, model, 0, 0, 0, time.Since(start), true, "", fiber.StatusOK)
@@ -153,10 +154,9 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		}
 	}
 
-	// 2. Reserve the worst-case cost before calling upstream, so
-	// concurrent requests can't jointly overspend a budget that only
-	// checks settled spend. actualCost is filled in once the real cost
-	// is known; it stays 0 if every attempt fails.
+	// 2. Reserve the worst-case cost before calling upstream. Checking
+	// logged spend alone would let ten parallel requests all see the same
+	// room. actualCost stays 0 if every attempt fails.
 	var actualCost float64
 	if h.Budget != nil {
 		estimatedCost := cost.EstimateWorstCaseCost(model, parsed)
@@ -175,7 +175,8 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		}
 	}
 
-	// 3. Try the primary model, then each configured fallback in order.
+	// 3. Try the requested model, then each fallback in order. Models
+	// whose provider isn't configured are skipped.
 	attempts := append([]string{model}, h.Settings.Fallback()...)
 	var (
 		respBody     []byte
@@ -192,8 +193,14 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		if !ok {
 			continue
 		}
-		b, u, fr, sc, err := provider.ChatCompletion(c.Context(), attemptModel, rawBody)
-		if err != nil || sc >= 500 || sc == 429 {
+		b, u, fr, sc, err := provider.ChatCompletion(c.Context(), cost.StripProvider(attemptModel), rawBody)
+		if callerError(sc) {
+			// The request itself is wrong; a fallback would fail the same way.
+			logUpstreamFailure(providerName, attemptModel, "request", sc, err, b)
+			h.logRequest(userID, model, 0, 0, 0, time.Since(start), false, "", sc)
+			return failUpstream(c, providerName, sc, err, b)
+		}
+		if err != nil || sc >= 400 {
 			lastErr = err
 			lastFailure = describeFailure(providerName, sc)
 			logUpstreamFailure(providerName, attemptModel, "request", sc, err, b)
@@ -209,7 +216,7 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(allFailedMessage(lastFailure), "upstream_error"))
 	}
 
-	// 4. finish_reason: "length" means the response was truncated.
+	// 4. finish_reason "length" means the answer was cut off at max_tokens.
 	if finishReason == "length" {
 		warnf("model %s hit finish_reason=length for user %s (possible truncation/runaway loop)", usedModel, userID)
 		c.Set("X-AI-Guard-Warning", "finish_reason=length: response was truncated, check max_tokens")
@@ -224,7 +231,7 @@ func (h *Handler) ChatCompletions(c *fiber.Ctx) error {
 		warnHeader(c, "server-side tool fees are not included in the logged cost")
 	}
 
-	// 5. Log + cache the successful response.
+	// 5. Log, then cache the answer.
 	h.logRecord(chatRecord(userID, usedModel, usage, bd, toolUses, time.Since(start), finishReason, statusCode))
 
 	if cacheKey != "" && h.Settings.CacheEnabled() && h.Cache != nil {
@@ -249,18 +256,15 @@ func setSSEHeaders(c *fiber.Ctx) {
 	c.Set("Connection", "keep-alive")
 }
 
-// chatCompletionsStream is the stream:true path. It mirrors
-// ChatCompletions' cache/budget/fallback logic, with three differences
-// streaming requires:
+// chatCompletionsStream is the stream:true path. Same cache, budget and
+// fallback steps as ChatCompletions, with these differences:
 //
-//  1. A cache hit is synthesized into a stream (via streamFromCached)
-//     rather than returned verbatim, since some clients always request one.
-//  2. Fallback has to happen before any byte reaches the client — once a
-//     stream starts, there's no way to hand it to a different provider.
-//     Provider.OpenStream commits to nothing on failure, so every
-//     fallback attempt is tried before the client-visible stream starts.
-//  3. Because of (2), total failure still returns a normal 502, matching
-//     the non-streaming path, instead of a stream that dies partway through.
+//  1. A cache hit is replayed as a stream (streamFromCached).
+//  2. Fallback happens before the first byte reaches the client. Once a
+//     stream has started it can't move to another provider.
+//  3. So if every attempt fails, the client still gets a plain 502.
+//  4. Cost is settled, logged and cached inside the stream writer, after
+//     the handler has returned.
 func (h *Handler) chatCompletionsStream(c *fiber.Ctx, userID, model string, rawBody []byte, parsed map[string]any, cacheKey string, toolsRequested bool, start time.Time) error {
 	if cacheKey != "" && h.Settings.CacheEnabled() && h.Cache != nil {
 		if cached, ok := h.Cache.Get(c.Context(), cacheKey); ok {
@@ -276,8 +280,8 @@ func (h *Handler) chatCompletionsStream(c *fiber.Ctx, userID, model string, rawB
 		}
 	}
 
-	// Same budget semantics as the non-streaming path; release is called
-	// explicitly inside the stream writer once the real cost is known.
+	// Same reservation as the non-streaming path. release runs inside the
+	// stream writer once the real cost is known.
 	release := budget.Release(func(float64) {})
 	if h.Budget != nil {
 		estimatedCost := cost.EstimateWorstCaseCost(model, parsed)
@@ -307,12 +311,18 @@ func (h *Handler) chatCompletionsStream(c *fiber.Ctx, userID, model string, rawB
 		if !ok {
 			continue
 		}
-		s, sc, err := provider.OpenStream(c.Context(), attemptModel, rawBody)
-		if err != nil || sc >= 500 || sc == 429 {
+		s, sc, err := provider.OpenStream(c.Context(), cost.StripProvider(attemptModel), rawBody)
+		if callerError(sc) {
+			logUpstreamFailure(providerName, attemptModel, "stream", sc, err, nil)
+			release(0)
+			h.logRequest(userID, model, 0, 0, 0, time.Since(start), false, "", sc)
+			return failUpstream(c, providerName, sc, err, nil)
+		}
+		if err != nil || sc >= 400 {
 			lastErr = err
 			lastFailure = describeFailure(providerName, sc)
-			// An open-stream error already carries the upstream body in
-			// its text, so it goes through the same masking.
+			// The upstream body is already inside err's text, and
+			// logUpstreamFailure masks it there.
 			logUpstreamFailure(providerName, attemptModel, "stream", sc, err, nil)
 			continue
 		}
@@ -338,20 +348,35 @@ func (h *Handler) chatCompletionsStream(c *fiber.Ctx, userID, model string, rawB
 		if err != nil {
 			warnf("streaming relay for %s (model %s) ended early: %v", userID, usedModel, err)
 		}
+		// A stream that stopped early (client left, upstream dropped) never
+		// got its final usage, but the provider still bills what it sent.
+		complete := err == nil && (finishReason == "stop" || finishReason == "tool_calls")
+		// No output tokens on a reply that has output means the provider
+		// sent no usage (a caller can turn the usage chunk off), so count it.
+		noUsage := usage.CompletionTokens == 0 && (text != "" || len(toolCalls) > 0)
+		if !complete || noUsage {
+			usage = estimateCutStreamUsage(usage, parsed, text, toolCalls)
+		}
 
-		// Headers are already sent, so a truncated stream can only be
-		// flagged server-side, unlike the non-streaming X-AI-Guard-Warning.
+		// Headers are already sent, so truncation can only be logged here,
+		// not flagged in X-AI-Guard-Warning.
 		if finishReason == "length" {
 			warnf("model %s hit finish_reason=length for user %s (possible truncation/runaway loop)", usedModel, userID)
 		}
 
 		bd := cost.Compute(usedModel, usage.tokenUsage())
-		requestCost := bd.Total()
-		release(requestCost)
 		toolUses := serverToolUses(RouteProvider(usedModel), toolsRequested, usage.ToolUses)
+		// Log before releasing: in between, the spend would be counted
+		// neither as reserved nor as logged, and a parallel request could
+		// slip past the budget.
 		h.logRecord(chatRecord(userID, usedModel, usage, bd, toolUses, time.Since(start), finishReason, fiber.StatusOK))
+		release(bd.Total())
 
-		if cacheKey != "" && h.Settings.CacheEnabled() && h.Cache != nil {
+		// Only a finished answer is cached. A cut-off one would be served
+		// to everyone who asks the same thing until it expires. n>1 is
+		// skipped too: Relay keeps only one choice's text.
+		n, _ := parsed["n"].(float64)
+		if complete && n <= 1 && cacheKey != "" && h.Settings.CacheEnabled() && h.Cache != nil {
 			reconstructed := nonStreamOpenAIResponse("chatcmpl-"+randomSuffix(), usedModel, text, finishReason, usage, toolCalls)
 			ttl := time.Duration(h.Settings.CacheTTLSeconds()) * time.Second
 			setCtx, cancel := context.WithTimeout(context.Background(), backgroundOpTimeout)
@@ -365,6 +390,28 @@ func (h *Handler) chatCompletionsStream(c *fiber.Ctx, userID, model string, rawB
 	return nil
 }
 
+// estimateCutStreamUsage fills in usage for a stream that ended without a
+// trustworthy usage report, at about 4 characters per token. Reported
+// numbers are kept when they are larger: Anthropic, for example, reports
+// the prompt at the start but the output only at the very end.
+func estimateCutStreamUsage(u Usage, parsed map[string]any, text string, toolCalls []map[string]any) Usage {
+	if u.PromptTokens == 0 {
+		u.PromptTokens = cost.EstimatePromptTokens(parsed)
+	}
+	chars := len(text)
+	if len(toolCalls) > 0 {
+		if b, err := json.Marshal(toolCalls); err == nil {
+			chars += len(b)
+		}
+	}
+	if est := chars / 4; est > u.CompletionTokens {
+		u.CompletionTokens = est
+	}
+	return u
+}
+
+// logRequest logs a request with plain token counts: cache hits and
+// failures, where there is no cost breakdown.
 func (h *Handler) logRequest(userID, model string, promptTokens, completionTokens int, costUSD float64, latency time.Duration, cacheHit bool, finishReason string, statusCode int) {
 	h.logRecord(logging.Record{
 		UserID:           userID,
@@ -379,7 +426,8 @@ func (h *Handler) logRequest(userID, model string, promptTokens, completionToken
 	})
 }
 
-// logRecord persists one request. Everything that logs goes through here.
+// logRecord saves one log row. Every endpoint logs through here. It uses
+// its own context so a row is still written after the client has gone.
 func (h *Handler) logRecord(rec logging.Record) {
 	if h.Store == nil {
 		return
@@ -391,8 +439,8 @@ func (h *Handler) logRecord(rec logging.Record) {
 	}
 }
 
-// chatRecord builds the log row for a completed chat request, itemising
-// the cost so the dashboard can show what each part of it was charged for.
+// chatRecord builds the log row for a token-billed request. The cost is
+// itemised so the dashboard can show what each part was charged for.
 func chatRecord(userID, model string, u Usage, bd cost.Breakdown, toolUses int, latency time.Duration, finishReason string, statusCode int) logging.Record {
 	return logging.Record{
 		UserID:            userID,
@@ -428,8 +476,8 @@ func unitRecord(userID, model, kind string, units, costUSD float64, latency time
 	}
 }
 
-// warnHeader sets X-AI-Guard-Warning, joining with any warning already set
-// (finish_reason=length uses the same header).
+// warnHeader adds msg to X-AI-Guard-Warning, keeping any warning already
+// set there.
 func warnHeader(c *fiber.Ctx, msg string) {
 	if prev := string(c.Response().Header.Peek("X-AI-Guard-Warning")); prev != "" {
 		msg = prev + "; " + msg

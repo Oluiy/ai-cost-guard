@@ -1,3 +1,6 @@
+// HTTP handler for /v1/embeddings: authenticate, check the cache, reserve
+// budget, make one provider call, log the token cost, and cache the reply.
+
 package proxy
 
 import (
@@ -11,10 +14,9 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/cost"
 )
 
-// Embeddings handles POST /v1/embeddings, sharing ChatCompletions'
-// auth/cache/budget shape but with no fallback: `fallback:` names chat
-// models, and a silent model swap mid-indexing-run would corrupt
-// downstream data rather than just fail cleanly.
+// Embeddings handles POST /v1/embeddings. It caches like chat but never
+// falls back: vectors from another model do not match the ones already
+// stored, so a silent swap would corrupt a search index.
 func (h *Handler) Embeddings(c *fiber.Ctx) error {
 	start := time.Now()
 	rawBody := c.Body()
@@ -42,9 +44,9 @@ func (h *Handler) Embeddings(c *fiber.Ctx) error {
 		}
 		cacheKeyPayload[k] = v
 	}
-	cacheKey := cache.Key(model, cacheKeyPayload)
+	cacheKey := cache.Key(userID, model, cacheKeyPayload)
 
-	// Deterministic for a given input+model, so caching is a clean win.
+	// Same input and model give the same vectors, so caching is safe.
 	if h.Settings.CacheEnabled() && h.Cache != nil {
 		if cached, ok := h.Cache.Get(c.Context(), cacheKey); ok {
 			h.logRequest(userID, model, 0, 0, 0, time.Since(start), true, "", fiber.StatusOK)
@@ -80,13 +82,12 @@ func (h *Handler) Embeddings(c *fiber.Ctx) error {
 			"no provider configured for model \""+model+"\"", "upstream_error"))
 	}
 
-	respBody, usage, statusCode, err := provider.Embeddings(c.Context(), model, rawBody)
+	respBody, usage, statusCode, err := provider.Embeddings(c.Context(), cost.StripProvider(model), rawBody)
 	if err != nil {
 		logUpstreamFailure(providerName, model, "embeddings", statusCode, err, respBody)
-		h.logRequest(userID, model, 0, 0, 0, time.Since(start), false, "", fiber.StatusBadGateway)
-		// Only one attempt here (no fallback), so the error is
-		// unambiguous and worth surfacing directly.
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(providerName, statusCode, err), "upstream_error"))
+		h.logRequest(userID, model, 0, 0, 0, time.Since(start), false, "", loggedStatus(statusCode))
+		// One attempt only, so this error is the whole story.
+		return failUpstream(c, providerName, statusCode, err, respBody)
 	}
 
 	requestCost := cost.Calculate(model, usage.PromptTokens, 0)

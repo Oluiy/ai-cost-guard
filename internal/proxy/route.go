@@ -1,11 +1,13 @@
+// Picks which configured provider serves a model, from its name. To route a
+// new model family, add its name prefix to RouteProvider.
+
 package proxy
 
 import "strings"
 
-// RouteProvider maps a model name to the provider config key that should
-// serve it. This is a heuristic based on common naming conventions; users
-// with custom/self-hosted models can still hit the gateway by using a
-// provider-prefixed model name (e.g. "groq/my-model").
+// RouteProvider maps a model name to the provider config key that serves
+// it, by naming convention. A model the rules don't know can still be
+// reached with a provider prefix, e.g. "groq/my-model".
 func RouteProvider(model string) string {
 	if idx := strings.Index(model, "/"); idx > 0 {
 		prefix := model[:idx]
@@ -15,7 +17,8 @@ func RouteProvider(model string) string {
 		case "canopylabs": // GROQ-TTS-PREVIEW: Groq's Orpheus TTS model ids
 			return "groq"
 		}
-		// e.g. "meta-llama/Llama-3-70b-chat-hf" -> together by default
+		// Any other org prefix, e.g. "meta-llama/Llama-3-70b-chat-hf",
+		// is a Together model id.
 		return "together"
 	}
 
@@ -29,9 +32,8 @@ func RouteProvider(model string) string {
 		return "gemini"
 	case strings.HasPrefix(lower, "llama"), strings.HasPrefix(lower, "mixtral"), strings.HasPrefix(lower, "gemma"), strings.HasPrefix(lower, "deepseek"):
 		return "groq"
-	// Images/audio model names, so they don't fall through to the
-	// catch-all "openai" default for names that don't actually look
-	// like chat models (dall-e-3, tts-1-hd, whisper-large-v3-turbo).
+	// Image and audio models. Listed explicitly so the right provider is
+	// chosen on purpose, not by the catch-all default.
 	case strings.HasPrefix(lower, "dall-e"), strings.HasPrefix(lower, "gpt-image"), strings.HasPrefix(lower, "tts-"):
 		return "openai"
 	case strings.HasPrefix(lower, "whisper-1"):

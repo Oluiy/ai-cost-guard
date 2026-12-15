@@ -51,20 +51,29 @@ func TestMemoryCacheExpiry(t *testing.T) {
 func TestKeyIsStableAndDistinguishesModelAndPayload(t *testing.T) {
 	payload := map[string]any{"messages": []map[string]string{{"role": "user", "content": "hi"}}}
 
-	k1 := Key("gpt-4o", payload)
-	k2 := Key("gpt-4o", payload)
+	k1 := Key("alice", "gpt-4o", payload)
+	k2 := Key("alice", "gpt-4o", payload)
 	if k1 != k2 {
-		t.Fatal("expected identical model+payload to produce the same key")
+		t.Fatal("expected identical user+model+payload to produce the same key")
 	}
 
-	k3 := Key("gpt-4o-mini", payload)
+	k3 := Key("alice", "gpt-4o-mini", payload)
 	if k1 == k3 {
 		t.Fatal("expected different models to produce different keys")
 	}
 
 	otherPayload := map[string]any{"messages": []map[string]string{{"role": "user", "content": "bye"}}}
-	k4 := Key("gpt-4o", otherPayload)
+	k4 := Key("alice", "gpt-4o", otherPayload)
 	if k1 == k4 {
 		t.Fatal("expected different payloads to produce different keys")
+	}
+
+	// One user must never be served another's cached answer.
+	if Key("bob", "gpt-4o", payload) == k1 {
+		t.Fatal("expected different users to produce different keys")
+	}
+	// The NUL separator keeps "a"+"bc" apart from "ab"+"c".
+	if Key("a", "bc", payload) == Key("ab", "c", payload) {
+		t.Fatal("user and model run together in the key")
 	}
 }

@@ -1,3 +1,9 @@
+// Anthropic adapter: turns OpenAI chat/completions requests into Anthropic
+// Messages API calls and turns the answers (plain and streamed) back into
+// OpenAI shape. Request mapping lives in buildAnthropicRequest, response
+// mapping in ChatCompletion and Relay, token counts in anthropicUsage.
+// Anthropic has no embeddings, image or audio API, so those methods refuse.
+
 package proxy
 
 import (
@@ -10,90 +16,30 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/Oluiy/ai-cost-guard/internal/cost"
 )
 
-// AnthropicProvider translates OpenAI-shaped chat/completions requests into
-// Anthropic's Messages API and translates the response back, including
-// multimodal (image) content, tool/function calling, and streaming.
+// AnthropicProvider sends OpenAI-shaped chat requests to Anthropic's
+// Messages API, including images, tool calls and streaming.
 type AnthropicProvider struct {
 	BaseURL string // e.g. "https://api.anthropic.com/v1"
 	APIKey  string
 	Client  *http.Client
 }
 
+// NewAnthropicProvider builds a provider for baseURL. Note the client
+// timeout covers the whole response, including the body of a stream.
 func NewAnthropicProvider(baseURL, apiKey string) *AnthropicProvider {
 	return &AnthropicProvider{
 		BaseURL: baseURL,
 		APIKey:  apiKey,
-		Client:  &http.Client{Timeout: 120 * time.Second},
+		Client:  newUpstreamClient(),
 	}
 }
 
-// --- OpenAI-side request shapes (permissive: content may be a string or
-// an array of parts, which is why it's json.RawMessage here rather than a
-// fixed field) ---
-
-// type openAIChatRequest struct {
-// 	Model       string           `json:"model"`
-// 	Messages    []openAIMessage  `json:"messages"`
-// 	Temperature *float64         `json:"temperature,omitempty"`
-// 	MaxTokens   *int             `json:"max_tokens,omitempty"`
-// 	Tools       []openAITool     `json:"tools,omitempty"`
-// 	ToolChoice  *json.RawMessage `json:"tool_choice,omitempty"`
-// }
-
-// type openAIMessage struct {
-// 	Role       string           `json:"role"`
-// 	Content    *json.RawMessage `json:"content,omitempty"`
-// 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
-// 	ToolCallID string           `json:"tool_call_id,omitempty"`
-// }
-
-// type openAIContentPart struct {
-// 	Type     string `json:"type"` // "text" or "image_url"
-// 	Text     string `json:"text,omitempty"`
-// 	ImageURL *struct {
-// 		URL string `json:"url"`
-// 	} `json:"image_url,omitempty"`
-// }
-
-// type openAIToolCall struct {
-// 	ID       string `json:"id"`
-// 	Type     string `json:"type"`
-// 	Function struct {
-// 		Name      string `json:"name"`
-// 		Arguments string `json:"arguments"`
-// 	} `json:"function"`
-// }
-
-// type openAITool struct {
-// 	Type     string `json:"type"`
-// 	Function struct {
-// 		Name        string          `json:"name"`
-// 		Description string          `json:"description,omitempty"`
-// 		Parameters  json.RawMessage `json:"parameters,omitempty"`
-// 	} `json:"function"`
-// }
-
-// // parseOpenAIContent returns a message's content as plain text if it's a
-// // JSON string, or as content parts if it's an array (the multimodal
-// // shape). Exactly one of the two return values is populated.
-// func parseOpenAIContent(raw *json.RawMessage) (text string, parts []openAIContentPart) {
-// 	if raw == nil {
-// 		return "", nil
-// 	}
-// 	var s string
-// 	if err := json.Unmarshal(*raw, &s); err == nil {
-// 		return s, nil
-// 	}
-// 	var arr []openAIContentPart
-// 	if err := json.Unmarshal(*raw, &arr); err == nil {
-// 		return "", arr
-// 	}
-// 	return "", nil
-// }
-
 // --- Anthropic-side request shapes ---
+// (The OpenAI-side shapes are shared with Gemini, in openai_passage.go.)
 
 type anthropicRequest struct {
 	Model       string             `json:"model"`
@@ -135,13 +81,15 @@ type anthropicTool struct {
 	InputSchema json.RawMessage `json:"input_schema,omitempty"`
 }
 
-const defaultAnthropicMaxTokens = 1024
+// defaultAnthropicMaxTokens is sent when the caller sets no max_tokens.
+// Anthropic requires the field; OpenAI does not.
+// It lives in cost so the budget estimate uses the same number.
+const defaultAnthropicMaxTokens = cost.AnthropicDefaultMaxTokens
 
-// buildAnthropicRequest converts an OpenAI-shaped chat/completions
-// request into Anthropic's Messages API shape: system messages become
-// the top-level `system` field, image_url parts become image blocks,
-// tool_calls/results become tool_use/tool_result blocks, and tool
-// definitions become Anthropic's input_schema form.
+// buildAnthropicRequest converts an OpenAI chat request to Anthropic's
+// shape. System messages move to the top-level `system` field, image_url
+// parts become image blocks, tool calls and results become tool_use and
+// tool_result blocks, and tool definitions use input_schema.
 func buildAnthropicRequest(rawBody []byte, model string, stream bool) (anthropicRequest, error) {
 	var oaiReq openAIChatRequest
 	if err := json.Unmarshal(rawBody, &oaiReq); err != nil {
@@ -154,14 +102,14 @@ func buildAnthropicRequest(rawBody []byte, model string, stream bool) (anthropic
 		MaxTokens:   defaultAnthropicMaxTokens,
 		Stream:      stream,
 	}
-	if oaiReq.MaxTokens != nil {
-		aReq.MaxTokens = *oaiReq.MaxTokens
+	if limit := oaiReq.maxTokens(); limit != nil {
+		aReq.MaxTokens = *limit
 	}
 
 	var systemParts []string
 	for _, m := range oaiReq.Messages {
 		switch m.Role {
-		case "system":
+		case "system", "developer": // "developer" is OpenAI's newer name for system
 			text, _ := parseOpenAIContent(m.Content)
 			if text != "" {
 				systemParts = append(systemParts, text)
@@ -210,12 +158,9 @@ func buildAnthropicRequest(rawBody []byte, model string, stream bool) (anthropic
 	}
 	aReq.System = strings.Join(systemParts, "\n\n")
 
-	// OpenAI's tool_choice: "none" means "the model must not call a tool."
-	// Anthropic has no equivalent field: it decides whether to call a tool
-	// based solely on whether any `tools` were sent. So the exact
-	// translation is to omit `tools` (and `tool_choice`) entirely, not to
-	// send tools with a hopeful "auto"/"any" — that leaves the model free
-	// to call one anyway.
+	// tool_choice "none" means the model must not call a tool. The safe
+	// translation is to send no tools at all: sending them with "auto"
+	// would still let the model call one.
 	if !toolChoiceIsNone(oaiReq.ToolChoice) {
 		for _, t := range oaiReq.Tools {
 			if t.Type != "function" {
@@ -244,9 +189,8 @@ func toolChoiceIsNone(raw *json.RawMessage) bool {
 }
 
 // parseImageSource turns an OpenAI image_url.url into an Anthropic image
-// source: a "data:<mime>;base64,<data>" URI becomes a base64 block
-// (Anthropic doesn't fetch arbitrary URLs on your behalf for those), and
-// anything else is passed through as a remote URL source.
+// source. A "data:<mime>;base64,<data>" URI becomes a base64 source;
+// anything else is sent as a URL source for Anthropic to fetch.
 func parseImageSource(url string) *anthropicImageSource {
 	if mediaType, data, ok := strings.Cut(strings.TrimPrefix(url, "data:"), ";base64,"); ok && strings.Contains(url, "data:") {
 		return &anthropicImageSource{Type: "base64", MediaType: mediaType, Data: data}
@@ -255,8 +199,8 @@ func parseImageSource(url string) *anthropicImageSource {
 }
 
 // translateToolChoice maps OpenAI's tool_choice values to Anthropic's.
-// Callers must handle "none" separately (see toolChoiceIsNone) before
-// reaching here — it isn't a valid input to this function.
+// Callers must handle "none" first (see toolChoiceIsNone): it has no
+// Anthropic value and would come out here as "auto".
 func translateToolChoice(raw json.RawMessage) any {
 	var s string
 	if err := json.Unmarshal(raw, &s); err == nil {
@@ -289,11 +233,9 @@ type anthropicResponse struct {
 	Usage      anthropicUsage           `json:"usage"`
 }
 
-// anthropicUsage differs from OpenAI's convention in the way that matters
-// for billing: input_tokens counts only the UNCACHED remainder, with cache
-// reads and cache writes reported in separate fields. Reading input_tokens
-// alone silently drops every cached token from the count, so a heavily
-// cached workload looked far cheaper than it was.
+// anthropicUsage is Anthropic's token count. Unlike OpenAI, input_tokens
+// is only the UNCACHED part; cache reads and writes come in their own
+// fields. Reading input_tokens alone makes cached work look free.
 type anthropicUsage struct {
 	InputTokens              int `json:"input_tokens"`
 	OutputTokens             int `json:"output_tokens"`
@@ -301,9 +243,9 @@ type anthropicUsage struct {
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
 }
 
-// toUsage normalises to FitGuard's convention: PromptTokens is the total
-// input including both cache buckets. Writes are priced at the 5-minute
-// rate; a 1-hour write (billed higher) isn't distinguished here.
+// toUsage sums all three input fields into PromptTokens, FitGuard's
+// convention. Cache writes are priced at the 5-minute rate; 1-hour writes
+// cost more and are not told apart, so they are under-reported.
 func (u anthropicUsage) toUsage() Usage {
 	return Usage{
 		PromptTokens:     u.InputTokens + u.CacheCreationInputTokens + u.CacheReadInputTokens,
@@ -321,14 +263,13 @@ type anthropicResponseBlock struct {
 	Input json.RawMessage `json:"input,omitempty"`
 }
 
-// Embeddings always errors: Anthropic has no embeddings API. Fails
-// loudly rather than returning an empty success.
+// Embeddings always errors: Anthropic has no embeddings API.
 func (p *AnthropicProvider) Embeddings(ctx context.Context, model string, rawBody []byte) ([]byte, Usage, int, error) {
 	return nil, Usage{}, 0, fmt.Errorf("anthropic has no embeddings API; route embeddings requests to an openai/groq/together model instead")
 }
 
-// Anthropic has no image generation or audio API of any kind — these are
-// deliberate, permanent "not supported" responses, not placeholders.
+// ImageGeneration, AudioSpeech and AudioTranscription always error:
+// Anthropic has no image or audio API. These are permanent, not TODOs.
 func (p *AnthropicProvider) ImageGeneration(ctx context.Context, model string, rawBody []byte) ([]byte, int, int, error) {
 	return nil, 0, 0, fmt.Errorf("anthropic has no image generation API; route image requests to an openai/gemini/together model instead")
 }
@@ -440,6 +381,8 @@ func splitResponseBlocks(blocks []anthropicResponseBlock) (text string, toolCall
 	return sb.String(), toolCalls
 }
 
+// mapAnthropicStopReason turns Anthropic's stop_reason into OpenAI's
+// finish_reason. Unknown reasons pass through unchanged.
 func mapAnthropicStopReason(reason string) string {
 	switch reason {
 	case "end_turn", "stop_sequence":
@@ -455,9 +398,8 @@ func mapAnthropicStopReason(reason string) string {
 
 // --- Streaming ---
 
-// anthropicStreamEvent covers the fields used across Anthropic's
-// message_start/content_block_start/content_block_delta/message_delta
-// event payloads; unused fields for a given event type are simply zero.
+// anthropicStreamEvent holds the fields Relay reads from any Anthropic
+// stream event. Fields an event type does not use stay zero.
 type anthropicStreamEvent struct {
 	Type    string `json:"type"`
 	Index   int    `json:"index"`
@@ -478,19 +420,16 @@ type anthropicStreamEvent struct {
 	Usage anthropicUsage `json:"usage"`
 }
 
-// streamToolCallState accumulates one tool_use block's partial_json
-// deltas. seq is the tool call's position among tool calls only (0, 1, 2,
-// ...) — the OpenAI tool_calls[].index a client keys its reconstruction
-// on — which is not the same as Anthropic's content block index, since
-// text blocks can appear between tool_use blocks.
+// streamToolCallState collects one tool_use block's partial_json deltas.
+// seq is the OpenAI tool_calls[].index (0, 1, 2...). It is not Anthropic's
+// block index: with blocks [text, tool_use], the tool is block 1 but seq 0.
 type streamToolCallState struct {
 	id, name string
 	seq      int
 	args     strings.Builder
 }
 
-// anthropicStreamSession holds an already-established, successful
-// streaming HTTP response, ready to be relayed.
+// anthropicStreamSession is an open, successful stream waiting for Relay.
 type anthropicStreamSession struct {
 	resp  *http.Response
 	model string
@@ -522,7 +461,7 @@ func (p *AnthropicProvider) OpenStream(ctx context.Context, model string, rawBod
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
 		errBody, _ := readUpstreamBody(resp.Body)
-		return nil, resp.StatusCode, fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, errBody)
+		return nil, resp.StatusCode, &streamOpenError{resp.StatusCode, errBody}
 	}
 	return &anthropicStreamSession{resp: resp, model: model}, resp.StatusCode, nil
 }
@@ -563,8 +502,8 @@ func (s *anthropicStreamSession) Relay(w *bufio.Writer) (string, []map[string]an
 
 		switch lastEventType {
 		case "message_start":
-			// Input and cache counts are all here; message_delta later
-			// only supplies the running output count.
+			// Input and cache counts arrive only here; message_delta
+			// later carries just the output count.
 			usage = evt.Message.Usage.toUsage()
 
 		case "content_block_start":
@@ -572,8 +511,8 @@ func (s *anthropicStreamSession) Relay(w *bufio.Writer) (string, []map[string]an
 				st := &streamToolCallState{id: evt.ContentBlock.ID, name: evt.ContentBlock.Name, seq: len(toolCallOrder)}
 				toolBlocks[evt.Index] = st
 				toolCallOrder = append(toolCallOrder, evt.Index)
-				// First chunk for this tool call: id/type/name, same as a
-				// real OpenAI stream's opening tool_calls delta.
+				// Opening delta for this tool call (id, type, name), as
+				// OpenAI sends it.
 				chunk := openAIChunk(id, s.model, created, map[string]any{"tool_calls": []map[string]any{{
 					"index": st.seq, "id": st.id, "type": "function",
 					"function": map[string]any{"name": st.name, "arguments": ""},
@@ -594,12 +533,9 @@ func (s *anthropicStreamSession) Relay(w *bufio.Writer) (string, []map[string]an
 			case "input_json_delta":
 				if st, ok := toolBlocks[evt.Index]; ok {
 					st.args.WriteString(evt.Delta.PartialJSON)
-					// Relayed as-is, incrementally: a client concatenates
-					// `arguments` fragments across chunks and only parses
-					// the joined result, same as it already does for a
-					// native OpenAI tool-call stream. No need to wait for
-					// the block to close, and no need for each fragment to
-					// be valid JSON on its own.
+					// Forwarded as each fragment arrives. Clients join the
+					// `arguments` fragments and parse the result, so a
+					// fragment need not be valid JSON on its own.
 					if evt.Delta.PartialJSON != "" {
 						chunk := openAIChunk(id, s.model, created, map[string]any{"tool_calls": []map[string]any{{
 							"index":    st.seq,
@@ -617,6 +553,13 @@ func (s *anthropicStreamSession) Relay(w *bufio.Writer) (string, []map[string]an
 			if evt.Delta.StopReason != "" {
 				finishReason = mapAnthropicStopReason(evt.Delta.StopReason)
 			}
+
+		case "error":
+			// For example overloaded_error mid-answer. Returning an error
+			// keeps the partial answer out of the cache and ends the
+			// client's stream without [DONE], which SDKs treat as a failure.
+			return text.String(), finalizeAnthropicToolCalls(toolCallOrder, toolBlocks), usage, finishReason,
+				fmt.Errorf("anthropic stream error: %s", payload)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -624,7 +567,10 @@ func (s *anthropicStreamSession) Relay(w *bufio.Writer) (string, []map[string]an
 	}
 
 	if finishReason == "" {
-		finishReason = "stop"
+		// The connection closed before Anthropic said why it stopped, so
+		// the answer may be cut off.
+		return text.String(), finalizeAnthropicToolCalls(toolCallOrder, toolBlocks), usage, finishReason,
+			fmt.Errorf("anthropic stream ended before its final message")
 	}
 	if err := writeSSEChunk(w, openAIChunk(id, s.model, created, map[string]any{}, &finishReason)); err != nil {
 		return text.String(), finalizeAnthropicToolCalls(toolCallOrder, toolBlocks), usage, finishReason, err
@@ -636,9 +582,9 @@ func (s *anthropicStreamSession) Relay(w *bufio.Writer) (string, []map[string]an
 	return text.String(), finalizeAnthropicToolCalls(toolCallOrder, toolBlocks), usage, finishReason, nil
 }
 
-// finalizeAnthropicToolCalls converts accumulated per-index tool_use
-// block state into the same shape ChatCompletion (non-streaming) and the
-// OpenAI-compat streamer use, so cache reconstruction is uniform.
+// finalizeAnthropicToolCalls returns the streamed tool calls in the same
+// shape the non-streaming path uses, so cached replies look the same
+// either way.
 func finalizeAnthropicToolCalls(order []int, blocks map[int]*streamToolCallState) []map[string]any {
 	if len(order) == 0 {
 		return nil

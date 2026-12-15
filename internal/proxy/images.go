@@ -1,3 +1,7 @@
+// HTTP handler for /v1/images/generations: authenticate, reserve budget,
+// make one provider call, and log the cost per image. Per-image prices
+// live in internal/cost.
+
 package proxy
 
 import (
@@ -9,13 +13,9 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/cost"
 )
 
-// ImageGenerations handles POST /v1/images/generations, sharing
-// ChatCompletions'/Embeddings' auth/budget shape — but not their cache:
-// image generation is not deterministic (no fixed seed in the OpenAI
-// request shape), so caching a prompt would silently return the same
-// stale image on every repeat instead of a fresh one. No fallback either,
-// same reasoning as Embeddings: a silent model swap changes the actual
-// output, not just how it's produced.
+// ImageGenerations handles POST /v1/images/generations. No cache: a
+// repeated prompt should give a new image, not the same one again. No
+// fallback: another model would give a different picture.
 func (h *Handler) ImageGenerations(c *fiber.Ctx) error {
 	start := time.Now()
 	rawBody := c.Body()
@@ -34,6 +34,13 @@ func (h *Handler) ImageGenerations(c *fiber.Ctx) error {
 	model, _ := parsed["model"].(string)
 	if model == "" {
 		return c.Status(fiber.StatusBadRequest).JSON(errorJSON("\"model\" is required", "invalid_request_error"))
+	}
+
+	if !cost.HasUnitPrice(model, "image") {
+		// It would be logged as $0 and never count against a budget.
+		return c.Status(fiber.StatusBadRequest).JSON(errorJSON(
+			"FitGuard has no per-image price for model \""+model+"\", so it can't keep it within budget. "+
+				"Add one under pricing: in the config, or use a model FitGuard knows", "invalid_request_error"))
 	}
 
 	var actualCost float64
@@ -62,11 +69,11 @@ func (h *Handler) ImageGenerations(c *fiber.Ctx) error {
 			"no provider configured for model \""+model+"\"", "upstream_error"))
 	}
 
-	respBody, n, statusCode, err := provider.ImageGeneration(c.Context(), model, rawBody)
+	respBody, n, statusCode, err := provider.ImageGeneration(c.Context(), cost.StripProvider(model), rawBody)
 	if err != nil {
 		logUpstreamFailure(providerName, model, "image generation", statusCode, err, respBody)
-		h.logRequest(userID, model, 0, 0, 0, time.Since(start), false, "", fiber.StatusBadGateway)
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(providerName, statusCode, err), "upstream_error"))
+		h.logRequest(userID, model, 0, 0, 0, time.Since(start), false, "", loggedStatus(statusCode))
+		return failUpstream(c, providerName, statusCode, err, respBody)
 	}
 
 	requestCost := cost.CalculateImageCost(model, n)

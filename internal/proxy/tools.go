@@ -1,19 +1,19 @@
+// Detects server-side tools (web search, code execution, MCP) in a request
+// and counts their uses. These requests skip the cache, and their per-use
+// fees are not priced yet.
+
 package proxy
 
 import "strings"
 
-// serverToolsRequested reports whether a chat request asks the provider to
-// run a tool on ITS side (web search, code execution, MCP, a "compound"
-// system with built-in tools...) as opposed to an ordinary function the
-// caller executes. Two consequences follow, which is why this is one
-// shared check:
+// serverToolsRequested reports whether a request asks the provider to run
+// a tool on its own side, as opposed to a function the caller runs. Such a
+// request matters twice:
 //
-//   - The response is not a pure function of the request. A cached
-//     web_search answer is yesterday's results served as current, so these
-//     requests must bypass the response cache.
-//   - The provider bills each use separately from tokens (web search is
-//     billed per search, code execution per container-hour), and those
-//     fees are not in the token counts FitGuard prices.
+//   - Its answer can change between calls (yesterday's web search is not
+//     today's), so it must skip the cache.
+//   - The provider bills each use apart from tokens (per search, per
+//     container-hour), and FitGuard doesn't price those fees.
 func serverToolsRequested(model string, parsed map[string]any) bool {
 	if _, ok := parsed["web_search_options"]; ok {
 		return true
@@ -32,12 +32,10 @@ func serverToolsRequested(model string, parsed map[string]any) bool {
 	return false
 }
 
-// serverToolUses is what gets recorded for a request. Counts the provider
-// reported win; otherwise a request that asked for server tools on a
-// provider that actually forwards them counts as 1 ("used, count unknown").
-// Anthropic and Gemini are excluded because their translation layers only
-// forward function tools, so a server tool requested there never runs and
-// there's no fee to be missing.
+// serverToolUses is the tool-use count to log. The provider's own count
+// wins. Otherwise a request that asked for server tools logs 1, meaning
+// "used, count unknown". Anthropic and Gemini log 0: their adapters only
+// forward function tools, so a server tool never runs there.
 func serverToolUses(providerName string, requested bool, observed int) int {
 	if observed > 0 {
 		return observed

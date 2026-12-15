@@ -1,3 +1,8 @@
+// The upstream side of the Responses API for OpenAI-compatible providers:
+// the plain call, the stream relay, and reading usage out of a response
+// object. To count a new server-side tool, add its item type to
+// serverToolItems.
+
 package proxy
 
 import (
@@ -11,9 +16,9 @@ import (
 )
 
 // ResponsesProvider is implemented by providers that serve the OpenAI
-// Responses API natively. It's a separate interface rather than a Provider
-// method because most providers don't have the API at all, and translating
-// it (server-side conversation state, built-in tools) would be a guess.
+// Responses API natively. It is not part of Provider because most
+// providers lack the API, and translating its server-side state and
+// built-in tools would be guesswork.
 type ResponsesProvider interface {
 	Responses(ctx context.Context, model string, rawBody []byte) (respBody []byte, usage Usage, finishReason string, statusCode int, err error)
 	OpenResponsesStream(ctx context.Context, model string, rawBody []byte) (ResponsesStream, int, error)
@@ -21,20 +26,20 @@ type ResponsesProvider interface {
 
 // ResponsesStream is an established streaming Responses connection.
 type ResponsesStream interface {
-	// Relay copies the upstream event stream to w verbatim and returns the
-	// usage from its terminal response.* event.
+	// Relay copies the event stream to w unchanged and returns the usage
+	// from its final response.* event.
 	Relay(w *bufio.Writer) (usage Usage, finishReason string, err error)
 	Close() error
 }
 
-// supportsResponses is true for the kinds whose upstream actually serves
-// /responses: OpenAI and Groq. Together doesn't.
+// supportsResponses is true for OpenAI and Groq. Together has no
+// /responses endpoint.
 func (p *OpenAICompatProvider) supportsResponses() bool {
 	return p.Kind != "together"
 }
 
-// serverToolItems are Responses output item types that mean the provider
-// ran a tool on its side, billed per use rather than per token.
+// serverToolItems are the output item types that mean the provider ran a
+// tool on its side, billed per use rather than per token.
 var serverToolItems = map[string]bool{
 	"web_search_call":       true,
 	"file_search_call":      true,
@@ -43,6 +48,8 @@ var serverToolItems = map[string]bool{
 	"mcp_call":              true,
 }
 
+// responsesObject is the part of a Responses API response that pricing
+// needs.
 type responsesObject struct {
 	Status            string `json:"status"`
 	IncompleteDetails *struct {
@@ -60,8 +67,9 @@ type responsesObject struct {
 	} `json:"output"`
 }
 
-// view returns the normalized usage and finish reason. output_tokens
-// already includes reasoning tokens, which are billed as output.
+// view returns the normalised usage and finish reason. A response cut off
+// by max_output_tokens reports "length", like chat. output_tokens already
+// includes reasoning tokens, which are billed as output.
 func (r responsesObject) view() (Usage, string) {
 	var u Usage
 	if r.Usage != nil {
@@ -103,6 +111,8 @@ func (p *OpenAICompatProvider) responsesRequest(ctx context.Context, model strin
 	return req, nil
 }
 
+// Responses sends one non-streaming /responses request. A body that isn't
+// a response object is passed back with zero usage.
 func (p *OpenAICompatProvider) Responses(ctx context.Context, model string, rawBody []byte) ([]byte, Usage, string, int, error) {
 	req, err := p.responsesRequest(ctx, model, rawBody, false)
 	if err != nil {
@@ -131,6 +141,9 @@ func (p *OpenAICompatProvider) Responses(ctx context.Context, model string, rawB
 
 type openAIResponsesStream struct{ resp *http.Response }
 
+// OpenResponsesStream starts a streaming /responses request and returns
+// once the status is known. On an error status the body is read and put in
+// the error, for the server log.
 func (p *OpenAICompatProvider) OpenResponsesStream(ctx context.Context, model string, rawBody []byte) (ResponsesStream, int, error) {
 	req, err := p.responsesRequest(ctx, model, rawBody, true)
 	if err != nil {
@@ -143,16 +156,16 @@ func (p *OpenAICompatProvider) OpenResponsesStream(ctx context.Context, model st
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
 		errBody, _ := readUpstreamBody(resp.Body)
-		return nil, resp.StatusCode, fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, errBody)
+		return nil, resp.StatusCode, &streamOpenError{resp.StatusCode, errBody}
 	}
 	return &openAIResponsesStream{resp: resp}, resp.StatusCode, nil
 }
 
 func (s *openAIResponsesStream) Close() error { return s.resp.Body.Close() }
 
-// Relay forwards every line untouched and only inspects data lines of the
-// terminal events (response.completed / .incomplete / .failed), the one
-// place the final usage appears.
+// Relay forwards every line unchanged. It only parses the final events
+// (response.completed, .incomplete, .failed), the one place usage appears.
+// If the stream ends before one of them, usage is zero.
 func (s *openAIResponsesStream) Relay(w *bufio.Writer) (Usage, string, error) {
 	defer s.resp.Body.Close()
 	var (

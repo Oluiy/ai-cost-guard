@@ -16,10 +16,8 @@ func TestParseGeminiInlineImage_DataURI(t *testing.T) {
 }
 
 func TestParseGeminiInlineImage_RemoteURLUnsupported(t *testing.T) {
-	// Unlike Anthropic (which passes a remote URL through for the
-	// provider to fetch), Gemini has no such option for inline content —
-	// and fitguard deliberately doesn't fetch it server-side (SSRF risk),
-	// so this must come back nil rather than something half-translated.
+	// Gemini inline data cannot point at a URL, and FitGuard will not
+	// fetch one itself (SSRF risk), so a remote URL must give nil.
 	if inline := parseGeminiInlineImage("https://example.com/cat.png"); inline != nil {
 		t.Fatalf("expected nil for a remote URL, got %+v", inline)
 	}
@@ -97,12 +95,9 @@ func TestBuildGeminiRequest_MultimodalContent(t *testing.T) {
 	}
 }
 
-// This is the one genuinely tricky part of the Gemini translation: unlike
-// OpenAI/Anthropic (which correlate a tool result to its call by an
-// opaque ID carried on both sides), Gemini correlates by function NAME
-// only. The "tool" role message here only carries tool_call_id — the
-// name has to come from the earlier assistant message that issued the
-// call, which is exactly what this test would catch if that lookup broke.
+// Gemini matches a tool result to its call by function NAME, not by ID.
+// The "tool" message only has tool_call_id, so the name must be looked up
+// in the earlier assistant message. This test catches that lookup breaking.
 func TestBuildGeminiRequest_ToolResultCorrelatesToCallByName(t *testing.T) {
 	body := []byte(`{
 		"model": "gemini-1.5-pro",
@@ -190,13 +185,9 @@ func TestSplitGeminiParts_NoCandidates(t *testing.T) {
 	}
 }
 
-// TestFirstMediaOfType is the fix for the Interactions API's May 2026
-// schema migration: responses are a "steps" array (each with a "type"
-// discriminator and its own "content" blocks), not the flat
-// "outputs"/"output_image" shape this replaced — confirmed against
-// Google's own breaking-changes doc. This checks the parser finds media
-// by content type regardless of which step it's nested under, and
-// correctly reports "not found" rather than panicking on empty input.
+// TestFirstMediaOfType checks media is found by content type in any step
+// of an Interactions "steps" reply, and that empty input gives nil rather
+// than a panic.
 func TestFirstMediaOfType(t *testing.T) {
 	steps := []geminiInteractionStep{
 		{Type: "user_input", Content: []geminiInteractionMedia{{Type: "text", Data: ""}}},

@@ -22,8 +22,9 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
-// One chat request and one response line, 1M prompt + 1M completion tokens
-// so the expected cost is easy to reason about.
+// One chat request. The output has one billed line (1M prompt + 1M
+// completion tokens, so the cost is easy to check) and one failed line
+// that must add nothing.
 const batchInput = `{"custom_id":"a","method":"POST","url":"/v1/chat/completions","body":{"model":"gpt-4o","messages":[{"role":"user","content":"hi"}],"max_tokens":100}}` + "\n"
 
 const batchOutput = `{"id":"x","custom_id":"a","response":{"status_code":200,"body":{"model":"gpt-4o-2024-08-06","usage":{"prompt_tokens":1000000,"completion_tokens":1000000}}}}` + "\n" +
@@ -195,8 +196,8 @@ func TestBatch_NobodyElsesBatchOrFileIsVisible(t *testing.T) {
 }
 
 func TestBatch_CreationIsGatedByTheBudget(t *testing.T) {
-	// The file's estimate is a few cents at most; a $0 limit can't hold it.
-	// A limit of 0 means unlimited, so use a vanishingly small one.
+	// A tiny limit the file's estimate can't fit in. Not 0: a limit of 0
+	// means unlimited.
 	f := newBatchFixture(t, 0.0000001)
 	f.upload(t, "key-alice", "batch", batchInput)
 	resp, out := f.do(t, "key-alice", "POST", "/v1/batches", "application/json", []byte(`{"input_file_id":"file-in"}`))
@@ -260,5 +261,33 @@ func TestBatch_BackgroundPollSettlesWithoutAnyoneAsking(t *testing.T) {
 	h.pollBatches(context.Background())
 	if n := len(f.batchRows(t)); n != 1 {
 		t.Fatalf("a second poll re-logged the batch (%d rows)", n)
+	}
+}
+
+// Running batches hold their estimate, so one small file can't start any
+// number of batches that each pass the check on their own.
+func TestBatch_RunningBatchesCountAgainstTheNextOne(t *testing.T) {
+	probe := newBatchFixture(t, 1)
+	probe.upload(t, "key-alice", "batch", batchInput)
+	file, ok, err := probe.store.GetBatchFile(context.Background(), "file-in", "alice")
+	if err != nil || !ok || file.EstimatedUSD <= 0 {
+		t.Fatalf("file estimate: %+v ok=%v err=%v", file, ok, err)
+	}
+	// Room for one batch's estimate, not two.
+	f := newBatchFixture(t, file.EstimatedUSD*1.5)
+	f.upload(t, "key-alice", "batch", batchInput)
+
+	create := func() int {
+		resp, _ := f.do(t, "key-alice", "POST", "/v1/batches", "application/json", []byte(`{"input_file_id":"file-in"}`))
+		return resp.StatusCode
+	}
+	if code := create(); code != 200 {
+		t.Fatalf("first batch: got %d", code)
+	}
+	if code := create(); code != 429 {
+		t.Fatalf("second batch while the first runs: got %d, want 429", code)
+	}
+	if f.createHit != 1 {
+		t.Fatalf("provider saw %d creates, want 1", f.createHit)
 	}
 }

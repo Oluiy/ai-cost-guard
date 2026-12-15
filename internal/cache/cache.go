@@ -1,4 +1,8 @@
-// Package cache provides semantic response caching keyed by prompt+model hash.
+// Package cache stores upstream responses keyed by a hash of the user, the
+// model and the request body, so an identical request is answered without
+// a provider call. Each user has their own entries (see Key). MemoryCache (this file) is per
+// process; RedisCache is shared between instances. The TTL comes from
+// settings on every Set.
 package cache
 
 import (
@@ -16,11 +20,19 @@ type Cache interface {
 	Set(ctx context.Context, key string, value []byte, ttl time.Duration) error
 }
 
-// Key builds a stable cache key from a model name and the request body's
-// significant fields (messages, temperature, etc). Any JSON-serializable
-// value works; callers typically pass the parsed request payload.
-func Key(model string, payload any) string {
+// Key hashes userID, model and payload into a cache key. Callers pass the
+// parsed body minus fields that don't change the answer. It is stable
+// because json.Marshal sorts map keys.
+//
+// userID is in the key so one user is never served another user's
+// answer, and an X-Cache: HIT never tells a user that someone else sent
+// the same prompt. The cost is fewer hits when users share prompts. To go
+// back to one cache shared by everyone (0.1.2 behaviour), drop userID
+// from the hash here and warn about it in docs/guide/how-it-works.html#caching.
+func Key(userID, model string, payload any) string {
 	h := sha256.New()
+	h.Write([]byte(userID))
+	h.Write([]byte{0})
 	h.Write([]byte(model))
 	h.Write([]byte{0})
 	if b, err := json.Marshal(payload); err == nil {
@@ -29,21 +41,21 @@ func Key(model string, payload any) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// memoryEntry is a single cached value with expiry.
 type memoryEntry struct {
 	value   []byte
 	expires time.Time
 }
 
-// MemoryCache is an in-process TTL cache. Safe for concurrent use.
+// MemoryCache is an in-process TTL cache, safe for concurrent use. It has
+// no size cap: memory grows with distinct requests within one TTL.
 type MemoryCache struct {
 	mu      sync.RWMutex
 	entries map[string]memoryEntry
 	closed  chan struct{}
 }
 
-// NewMemoryCache creates an empty in-memory cache and starts a background
-// janitor that periodically evicts expired entries.
+// NewMemoryCache creates an empty cache and starts a janitor that drops
+// expired entries once a minute.
 func NewMemoryCache() *MemoryCache {
 	c := &MemoryCache{entries: make(map[string]memoryEntry), closed: make(chan struct{})}
 	go c.janitor()
@@ -70,7 +82,7 @@ func (c *MemoryCache) janitor() {
 	}
 }
 
-// Close stops the background janitor goroutine. Safe to call once, cache now expired.
+// Close stops the janitor. Call it at most once: a second call panics.
 func (c *MemoryCache) Close() {
 	close(c.closed)
 }

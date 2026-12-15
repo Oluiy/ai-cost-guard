@@ -1,3 +1,7 @@
+// Helpers that write OpenAI-shaped server-sent events, and that convert
+// between a stream and a plain chat.completion so streamed answers can be
+// cached and cached answers can be streamed.
+
 package proxy
 
 import (
@@ -6,8 +10,8 @@ import (
 	"time"
 )
 
-// writeSSEChunk writes one SSE "data: <payload>" event and flushes
-// immediately rather than waiting for fasthttp's own buffering.
+// writeSSEChunk writes one "data: <payload>" event and flushes it, so the
+// client sees each token as it arrives.
 func writeSSEChunk(w *bufio.Writer, payload []byte) error {
 	if _, err := w.Write([]byte("data: ")); err != nil {
 		return err
@@ -21,8 +25,8 @@ func writeSSEChunk(w *bufio.Writer, payload []byte) error {
 	return w.Flush()
 }
 
-// writeSSEDone writes the terminal "data: [DONE]" event OpenAI-compatible
-// clients look for to know the stream has ended.
+// writeSSEDone writes "data: [DONE]", which OpenAI clients wait for to
+// know the stream has ended.
 func writeSSEDone(w *bufio.Writer) error {
 	if _, err := w.Write([]byte("data: [DONE]\n\n")); err != nil {
 		return err
@@ -30,9 +34,8 @@ func writeSSEDone(w *bufio.Writer) error {
 	return w.Flush()
 }
 
-// openAIChunk builds one OpenAI chat.completion.chunk payload. delta is
-// the incremental content for this chunk (e.g. {"content": "Hello"});
-// finishReason is nil until the final content chunk.
+// openAIChunk builds one chat.completion.chunk. delta is the new content,
+// e.g. {"content": "Hello"}. finishReason is nil except on the last chunk.
 func openAIChunk(id, model string, created int64, delta map[string]any, finishReason *string) []byte {
 	choice := map[string]any{"index": 0, "delta": delta, "finish_reason": finishReason}
 	chunk := map[string]any{
@@ -43,8 +46,8 @@ func openAIChunk(id, model string, created int64, delta map[string]any, finishRe
 	return b
 }
 
-// openAIUsageChunk builds the trailing usage-only chunk some providers
-// send when stream_options.include_usage is set.
+// openAIUsageChunk builds the usage-only chunk OpenAI sends last when
+// stream_options.include_usage is set.
 func openAIUsageChunk(id, model string, created int64, usage Usage) []byte {
 	chunk := map[string]any{
 		"id": id, "object": "chat.completion.chunk", "created": created, "model": model,
@@ -59,9 +62,8 @@ func openAIUsageChunk(id, model string, created int64, usage Usage) []byte {
 	return b
 }
 
-// nonStreamOpenAIResponse rebuilds a ChatCompletion-shaped response from
-// a completed stream's accumulated text/tool calls/usage, used to
-// populate the cache after streaming finishes.
+// nonStreamOpenAIResponse rebuilds a chat.completion from what a stream
+// produced, so a streamed answer can be cached.
 func nonStreamOpenAIResponse(id, model, text, finishReason string, usage Usage, toolCalls []map[string]any) []byte {
 	message := map[string]any{"role": "assistant", "content": text}
 	if len(toolCalls) > 0 {
@@ -85,8 +87,8 @@ func nonStreamOpenAIResponse(id, model, text, finishReason string, usage Usage, 
 	return b
 }
 
-// cachedChatResponse is the subset of a cached response needed to
-// synthesize a stream from it.
+// cachedChatResponse is the part of a cached response needed to replay it
+// as a stream.
 type cachedChatResponse struct {
 	Model   string `json:"model"`
 	Choices []struct {
@@ -98,10 +100,9 @@ type cachedChatResponse struct {
 	} `json:"choices"`
 }
 
-// streamFromCached synthesizes an SSE stream from a cached response for
-// clients that request streaming even on a cache hit. Delivered as one
-// content chunk (and one tool_calls delta if applicable) rather than
-// reproducing the original timing.
+// streamFromCached replays a cached response as a stream, for a client
+// that asked for stream:true. The text goes out as one chunk, then one
+// chunk per tool call, then the finish chunk and [DONE].
 func streamFromCached(w *bufio.Writer, cached []byte) error {
 	var parsed cachedChatResponse
 	if err := json.Unmarshal(cached, &parsed); err != nil {

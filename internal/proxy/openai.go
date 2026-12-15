@@ -1,3 +1,9 @@
+// Adapter for OpenAI and the providers that speak its API (Groq, Together,
+// custom endpoints). Requests pass through almost untouched: only the
+// model is rewritten, and usage is read back for cost. Per-provider
+// differences for images and audio are switched on Kind; look for
+// p.Kind checks when one of those providers changes its API.
+
 package proxy
 
 import (
@@ -11,41 +17,38 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/Oluiy/ai-cost-guard/internal/cost"
 )
 
 // OpenAICompatProvider talks to any provider that implements the OpenAI
-// chat/completions API shape (OpenAI itself, Groq, Together, etc).
+// API shape (OpenAI itself, Groq, Together, etc).
 type OpenAICompatProvider struct {
 	BaseURL string // e.g. "https://api.openai.com/v1"
 	APIKey  string
 	Client  *http.Client
-	// Kind distinguishes OpenAI from Groq/Together for the endpoints that
-	// aren't uniformly OpenAI-shaped across all three (images, audio) —
-	// chat/completions and embeddings don't need it, since those genuinely
-	// are identical across all three. Empty/"openai" is the default (full
-	// pass-through on every endpoint); see ImageGeneration/AudioSpeech/
-	// AudioTranscription below for what each Kind actually supports.
+	// Kind is "openai" (or empty), "groq" or "together". Chat and
+	// embeddings are the same on all three; images and audio are not, so
+	// those methods check Kind.
 	Kind string
 }
 
 // NewOpenAICompatProvider builds a provider for an OpenAI-compatible
-// endpoint. kind is "openai", "groq", or "together" — see Kind's doc comment.
+// endpoint. kind is "openai", "groq", or "together". Note the client
+// timeout covers the whole response, including the body of a stream.
 func NewOpenAICompatProvider(baseURL, apiKey, kind string) *OpenAICompatProvider {
 	return &OpenAICompatProvider{
 		BaseURL: baseURL,
 		APIKey:  apiKey,
-		Client:  &http.Client{Timeout: 120 * time.Second},
+		Client:  newUpstreamClient(),
 		Kind:    kind,
 	}
 }
 
-// openAIUsage is the usage block shared by non-streaming responses and the
-// final streaming chunk. prompt_tokens already INCLUDES cached tokens;
-// prompt_tokens_details.cached_tokens says how many of them were cache hits.
+// openAIUsage is the usage block of a response or of the last stream
+// chunk. prompt_tokens already INCLUDES cached tokens; cached_tokens says
+// how many of them were cache hits.
 type openAIUsage struct {
 	PromptTokens        int `json:"prompt_tokens"`
 	CompletionTokens    int `json:"completion_tokens"`
@@ -63,7 +66,7 @@ type openAIResponse struct {
 		FinishReason string `json:"finish_reason"`
 		Message      struct {
 			// Groq lists each built-in tool it ran (browser_search,
-			// code_execution...) here; other providers omit it.
+			// code_execution...) here. They are billed per use.
 			ExecutedTools []json.RawMessage `json:"executed_tools"`
 		} `json:"message"`
 	} `json:"choices"`
@@ -76,6 +79,7 @@ type openAIEmbeddingsResponse struct {
 	} `json:"usage"`
 }
 
+// Embeddings forwards to /embeddings with the model rewritten.
 func (p *OpenAICompatProvider) Embeddings(ctx context.Context, model string, rawBody []byte) ([]byte, Usage, int, error) {
 	body, err := setModel(rawBody, model)
 	if err != nil {
@@ -112,6 +116,8 @@ func (p *OpenAICompatProvider) Embeddings(ctx context.Context, model string, raw
 	return respBody, usage, resp.StatusCode, nil
 }
 
+// ChatCompletion forwards to /chat/completions with the model rewritten
+// and returns the upstream body unchanged.
 func (p *OpenAICompatProvider) ChatCompletion(ctx context.Context, model string, rawBody []byte) ([]byte, Usage, string, int, error) {
 	body, err := setModel(rawBody, model)
 	if err != nil {
@@ -154,11 +160,9 @@ func (p *OpenAICompatProvider) ChatCompletion(ctx context.Context, model string,
 	return respBody, usage, finishReason, resp.StatusCode, nil
 }
 
-// ImageGeneration is a pass-through for OpenAI and Together (both serve
-// /images/generations at this same path with an OpenAI-compatible body —
-// Together's exact response field names weren't independently confirmed
-// during research; verify against a live key before relying on this).
-// Groq has no image generation API.
+// ImageGeneration forwards to /images/generations for OpenAI and Together.
+// Groq has no image API. Together's response fields have not been checked
+// against a live key yet.
 func (p *OpenAICompatProvider) ImageGeneration(ctx context.Context, model string, rawBody []byte) ([]byte, int, int, error) {
 	if p.Kind == "groq" {
 		return nil, 0, 0, fmt.Errorf("groq has no image generation API; route image requests to an openai/gemini/together model instead")
@@ -168,10 +172,8 @@ func (p *OpenAICompatProvider) ImageGeneration(ctx context.Context, model string
 		return nil, 0, 0, fmt.Errorf("rewriting model in request: %w", err)
 	}
 	if p.Kind == "together" {
-		// Together's response_format enum is "base64"/"url", not
-		// OpenAI's "b64_json"/"url" — confirmed against Together's API
-		// reference. Forwarding "b64_json" verbatim gets rejected
-		// upstream as an invalid enum value.
+		// Together spells some image options differently and rejects
+		// OpenAI's spelling (for example "b64_json").
 		body, err = translateTogetherImageRequest(body)
 		if err != nil {
 			return nil, 0, 0, fmt.Errorf("translating request for together: %w", err)
@@ -202,18 +204,13 @@ func (p *OpenAICompatProvider) ImageGeneration(ctx context.Context, model string
 	return respBody, n, resp.StatusCode, nil
 }
 
-// translateTogetherImageRequest rewrites the two OpenAI image parameters
-// Together spells differently. Both verified against Together's own API
-// reference; `prompt`, `model`, `n`, and `seed` are already identical in
-// both and pass through untouched.
+// translateTogetherImageRequest rewrites the two OpenAI image options
+// Together spells differently. Everything else passes through.
 //
-//   - response_format: OpenAI's "b64_json" is Together's "base64". "url"
-//     is the same word in both. Absent stays absent.
-//   - size: OpenAI takes one "1024x1024" string; Together takes separate
-//     numeric width/height. Left untranslated, Together ignores `size`
-//     entirely and silently renders at its own default dimensions, which
-//     is worse than an error — the caller gets a differently-sized image
-//     than it asked for with nothing to indicate why.
+//   - response_format: OpenAI's "b64_json" is Together's "base64".
+//   - size: OpenAI's "1024x1024" becomes Together's width and height.
+//     Together ignores `size` without an error, so an untranslated size
+//     silently gives an image of the wrong dimensions.
 func translateTogetherImageRequest(body []byte) ([]byte, error) {
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -250,6 +247,7 @@ func parseImageSize(size string) (int, int, error) {
 	return w, h, nil
 }
 
+// requestedImageCount is the request's "n", or 1. Cost is billed on it.
 func requestedImageCount(body []byte) int {
 	var payload map[string]any
 	if json.Unmarshal(body, &payload) != nil {
@@ -261,15 +259,13 @@ func requestedImageCount(body []byte) int {
 	return 1
 }
 
-// AudioSpeech is a pass-through for OpenAI and Together. Groq's only TTS
-// offering (Orpheus) is explicitly preview/evaluation-only per Groq's own
-// docs, so it's deliberately excluded rather than wired as if GA.
+// AudioSpeech forwards to /audio/speech and returns the audio plus the
+// input length, which speech is billed on. Groq requests are checked
+// first (see validateGroqSpeech).
 func (p *OpenAICompatProvider) AudioSpeech(ctx context.Context, model string, rawBody []byte) ([]byte, int, int, error) {
 	// GROQ-TTS-PREVIEW: Groq's Orpheus TTS (canopylabs/orpheus-*) is
-	// allowed through here. Groq itself labels these models preview /
-	// "for evaluation purposes only", with a 200-character input limit
-	// per request. To remove: restore the block below, which rejects all
-	// Groq speech requests.
+	// allowed through, though Groq calls it preview, for evaluation only.
+	// To turn it off, restore the block below.
 	//
 	// if p.Kind == "groq" {
 	// 	return nil, 0, 0, fmt.Errorf("groq's text-to-speech models are preview/evaluation-only and not wired into this gateway; route audio/speech requests to an openai/gemini/together model instead")
@@ -304,8 +300,7 @@ func (p *OpenAICompatProvider) AudioSpeech(ctx context.Context, model string, ra
 	}
 	defer resp.Body.Close()
 
-	// Audio, not JSON, on success — readUpstreamBody just size-caps the
-	// read, it doesn't assume a content type.
+	// On success this is audio, not JSON.
 	respBody, err := readUpstreamBody(resp.Body)
 	if err != nil {
 		return nil, 0, resp.StatusCode, err
@@ -327,10 +322,10 @@ var groqSpeechVoices = map[string][]string{
 // groqSpeechMaxChars is Groq's per-request input limit for Orpheus.
 const groqSpeechMaxChars = 200
 
-// validateGroqSpeech turns the three ways an OpenAI-style speech request
-// is rejected by Groq (an OpenAI voice name, a non-wav format, input over
-// 200 characters) into a clear 400 up front. Left to Groq, each one is a
-// bare "HTTP 400" to the caller.
+// validateGroqSpeech catches the three common reasons Groq rejects an
+// OpenAI-style speech request (an OpenAI voice name, a format other than
+// wav, input over 200 characters) and returns a clear 400. Otherwise the
+// caller only sees "HTTP 400" from Groq.
 func validateGroqSpeech(model string, body []byte) error {
 	var req struct {
 		Input  string `json:"input"`
@@ -359,10 +354,10 @@ func validateGroqSpeech(model string, body []byte) error {
 	return nil
 }
 
-// AudioTranscription is a pass-through for all three (OpenAI Whisper,
-// Groq's whisper-large-v3(-turbo), Together's hosted Whisper) — all three
-// serve /audio/transcriptions as multipart/form-data with an
-// OpenAI-compatible response shape.
+// AudioTranscription forwards a multipart upload to /audio/transcriptions.
+// OpenAI, Groq and Together all accept the same form. The returned
+// duration comes from the response's "duration" field, which only some
+// response formats (verbose_json) include; otherwise it is 0.
 func (p *OpenAICompatProvider) AudioTranscription(ctx context.Context, model string, audio io.Reader, filename string, formFields map[string]string) ([]byte, float64, int, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
@@ -378,7 +373,7 @@ func (p *OpenAICompatProvider) AudioTranscription(ctx context.Context, model str
 	}
 	for k, v := range formFields {
 		if k == "model" || k == "file" {
-			continue // "model" is set above (already rewritten to the resolved model); "file" was consumed above
+			continue // both were written above
 		}
 		if err := mw.WriteField(k, v); err != nil {
 			return nil, 0, 0, err
@@ -412,18 +407,17 @@ func (p *OpenAICompatProvider) AudioTranscription(ctx context.Context, model str
 	var parsed struct {
 		Duration float64 `json:"duration"`
 	}
-	json.Unmarshal(respBody, &parsed) // duration is best-effort; 0 falls back to the pre-flight byte-size estimate
+	json.Unmarshal(respBody, &parsed) // best effort: a missing duration stays 0
 	return respBody, parsed.Duration, resp.StatusCode, nil
 }
 
-// togetherUpstreamModel maps FitGuard's routing-safe alias
-// "together/whisper-large-v3" to Together's actual catalog id
-// ("openai/whisper-large-v3") before it goes upstream — see the alias's
-// doc comment in internal/cost/cost.go for why the alias exists at all
-// (Together's real id would otherwise be misrouted to the openai
-// provider). Every other model name passes through unchanged.
+// togetherUpstreamModel maps the alias "together/whisper-large-v3" to
+// Together's real id, "openai/whisper-large-v3". The alias exists because
+// the real id would route to the openai provider (see internal/cost).
+// The handler strips the "together/" prefix first, so the bare name is
+// matched too. Every other model name passes through unchanged.
 func togetherUpstreamModel(kind, model string) string {
-	if kind == "together" && model == "together/whisper-large-v3" {
+	if kind == "together" && (model == "together/whisper-large-v3" || model == "whisper-large-v3") {
 		return "openai/whisper-large-v3"
 	}
 	return model
@@ -439,9 +433,8 @@ func setModel(rawBody []byte, model string) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// streamChunkView is the subset of an OpenAI chat.completion.chunk this
-// package needs to track cost/finish_reason/tool-calls while relaying the
-// rest through to the client verbatim.
+// streamChunkView is the part of a stream chunk Relay reads for cost,
+// finish_reason and tool calls. The chunk itself is relayed unchanged.
 type streamChunkView struct {
 	Choices []struct {
 		Delta struct {
@@ -460,17 +453,16 @@ type streamChunkView struct {
 	Usage *openAIUsage `json:"usage"`
 }
 
-// toolCallAccumulator rebuilds one complete tool call from OpenAI's
-// streamed deltas: id/name arrive once, arguments arrive split across
-// many deltas that must be concatenated, not replaced.
+// toolCallAccumulator rebuilds one tool call from streamed deltas. The id
+// and name arrive once; arguments arrive in pieces that must be joined.
 type toolCallAccumulator struct {
 	id, name string
 	args     strings.Builder
 }
 
-// prepareStreamBody rewrites rawBody's model, forces stream:true, and
-// requests a trailing usage chunk so cost tracking can use real token
-// counts instead of estimating from streamed text.
+// prepareStreamBody rewrites the model, forces stream:true, and asks for
+// a final usage chunk so cost uses real token counts, not a guess.
+// A caller-set stream_options is left alone.
 func prepareStreamBody(rawBody []byte, model string) ([]byte, error) {
 	var m map[string]any
 	if err := json.Unmarshal(rawBody, &m); err != nil {
@@ -484,9 +476,8 @@ func prepareStreamBody(rawBody []byte, model string) ([]byte, error) {
 	return json.Marshal(m)
 }
 
-// writeSSELine relays one already-framed "data: ..." line (or any other
-// SSE line) to the client, restoring the blank-line separator the scanner
-// that produced it stripped.
+// writeSSELine relays one SSE line as is, adding back the blank line that
+// separates events (the scanner strips it).
 func writeSSELine(w *bufio.Writer, line string) error {
 	if _, err := w.Write([]byte(line)); err != nil {
 		return err
@@ -497,13 +488,14 @@ func writeSSELine(w *bufio.Writer, line string) error {
 	return w.Flush()
 }
 
-// openAIStreamSession holds an already-established, successful streaming
-// HTTP response, ready to be relayed.
+// openAIStreamSession is an open, successful stream waiting for Relay.
 type openAIStreamSession struct {
 	resp        *http.Response
 	requestBody []byte // for the prompt-token estimate fallback in Relay
 }
 
+// OpenStream starts a streaming chat request. An upstream error status is
+// returned before anything reaches the client, so fallback still works.
 func (p *OpenAICompatProvider) OpenStream(ctx context.Context, model string, rawBody []byte) (StreamSession, int, error) {
 	body, err := prepareStreamBody(rawBody, model)
 	if err != nil {
@@ -525,7 +517,7 @@ func (p *OpenAICompatProvider) OpenStream(ctx context.Context, model string, raw
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
 		errBody, _ := readUpstreamBody(resp.Body)
-		return nil, resp.StatusCode, fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, errBody)
+		return nil, resp.StatusCode, &streamOpenError{resp.StatusCode, errBody}
 	}
 	return &openAIStreamSession{resp: resp, requestBody: body}, resp.StatusCode, nil
 }
@@ -534,6 +526,8 @@ func (s *openAIStreamSession) Close() error {
 	return s.resp.Body.Close()
 }
 
+// Relay copies the upstream stream to the client unchanged, reading each
+// chunk on the way for text, tool calls, finish_reason and usage.
 func (s *openAIStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, Usage, string, error) {
 	defer s.resp.Body.Close()
 
@@ -554,7 +548,7 @@ func (s *openAIStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, 
 			continue
 		}
 		if err := writeSSELine(w, line); err != nil {
-			// Client disconnected; return what's accumulated so far so it's still logged.
+			// Client disconnected. Return what we have so it is still logged.
 			return text.String(), finalizeToolCalls(toolCallOrder, toolCalls), usage, finishReason, err
 		}
 
@@ -597,7 +591,8 @@ func (s *openAIStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, 
 	}
 
 	if !haveExactUsage {
-		// No usage chunk from the provider; estimate rather than bill as free.
+		// No usage chunk came. Estimate (about 4 characters per token)
+		// rather than log the request as free.
 		var payload map[string]any
 		if err := json.Unmarshal(s.requestBody, &payload); err == nil {
 			usage.PromptTokens = cost.EstimatePromptTokens(payload)
@@ -608,8 +603,8 @@ func (s *openAIStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, 
 	return text.String(), finalizeToolCalls(toolCallOrder, toolCalls), usage, finishReason, nil
 }
 
-// finalizeToolCalls converts accumulated per-index tool call state into
-// the same tool_calls shape used across providers and streaming modes.
+// finalizeToolCalls returns the collected tool calls in OpenAI's
+// tool_calls shape. Arguments that are not valid JSON become "{}".
 func finalizeToolCalls(order []int, calls map[int]*toolCallAccumulator) []map[string]any {
 	if len(order) == 0 {
 		return nil

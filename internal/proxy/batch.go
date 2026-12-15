@@ -1,3 +1,7 @@
+// The Files and Batches APIs (/v1/files, /v1/batches) for OpenAI and Groq,
+// with per-key ownership, a budget gate at batch creation, and cost
+// settlement when a batch ends. The upstream calls are in batch_openai.go.
+
 package proxy
 
 import (
@@ -14,39 +18,38 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 
+	"github.com/Oluiy/ai-cost-guard/internal/budget"
 	"github.com/Oluiy/ai-cost-guard/internal/cost"
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
-// The Files and Batches APIs, for OpenAI and Groq.
-//
-// What FitGuard adds over a plain proxy, because the upstream account is
-// shared by every FitGuard key:
+// Every FitGuard key shares one upstream account, so on top of a plain
+// proxy this adds:
 //
 //   - Ownership. Files and batches are recorded against the key that made
-//     them; any id that isn't yours answers 404, so one user can't read,
-//     cancel or download another's data.
-//   - A budget gate. The input file is priced when uploaded (worst case,
-//     at the batch discount) and creating a batch is refused if that
-//     wouldn't fit today's budget.
-//   - Cost settlement. A batch finishes hours later, so its real cost is
-//     read from the output file when it completes and logged then, on the
-//     day it settles.
+//     them. Any id that isn't yours answers 404.
+//   - A budget gate. The input file is priced at upload (worst case, at
+//     the batch discount). Creating a batch is refused if that price
+//     doesn't fit today's budget.
+//   - Cost settlement. A batch ends hours later, so its real cost is read
+//     from the output file then and logged on the day it settles.
 //
-// Not supported: listing batches, and any file purpose other than "batch".
+// Not supported: listing batches, and file purposes other than "batch".
 
-// batchDiscount is the price of batch work relative to the synchronous
-// rate. OpenAI and Groq both bill batches at half price.
+// batchDiscount is the batch price as a fraction of the normal rate.
+// OpenAI and Groq both bill batches at half price.
 const batchDiscount = 0.5
 
-// batchEndpoints are the request URLs a batch line may target, each with
-// its worst-case estimator.
+// batchEstimators maps each URL a batch line may target to its worst-case
+// cost estimator. To allow a new endpoint in batches, add it here.
 var batchEstimators = map[string]func(model string, body map[string]any) float64{
 	"/v1/chat/completions": cost.EstimateWorstCaseCost,
 	"/v1/embeddings":       cost.EstimateEmbeddingCost,
 	"/v1/responses":        cost.EstimateResponsesCost,
 }
 
+// batchUser authenticates the caller. When it returns false it has already
+// written the 401, so the handler just returns nil.
 func (h *Handler) batchUser(c *fiber.Ctx) (string, bool) {
 	userID, ok := h.authenticate(c)
 	if !ok {
@@ -60,6 +63,8 @@ func notFound(c *fiber.Ctx, what string) error {
 	return c.Status(fiber.StatusNotFound).JSON(errorJSON("no such "+what, "invalid_request_error"))
 }
 
+// batchProviderFor returns the configured provider called name if it
+// serves batches.
 func (h *Handler) batchProviderFor(name string) (BatchProvider, bool) {
 	p, ok := h.Providers[name]
 	if !ok {
@@ -90,6 +95,9 @@ type parsedBatchFile struct {
 	estimatedUSD float64
 }
 
+// parseBatchInput checks and prices a batch input file (JSONL). Every line
+// must target a supported URL and the same provider, since one batch runs
+// on one upstream account.
 func parseBatchInput(data []byte) (parsedBatchFile, error) {
 	var out parsedBatchFile
 	seen := map[string]bool{}
@@ -133,8 +141,9 @@ func parseBatchInput(data []byte) (parsedBatchFile, error) {
 	return out, nil
 }
 
-// multipartFields pulls the "purpose" value and "file" contents out of an
-// upload without disturbing the original body, which is forwarded as is.
+// multipartFields reads the "purpose" and "file" parts of an upload. It
+// works on a copy because the original body is forwarded unchanged. If a
+// part appears twice, the last one wins.
 func multipartFields(contentType string, body []byte) (purpose string, file []byte, err error) {
 	mt, params, err := mime.ParseMediaType(contentType)
 	if err != nil || !strings.HasPrefix(mt, "multipart/") {
@@ -160,7 +169,8 @@ func multipartFields(contentType string, body []byte) (purpose string, file []by
 	return purpose, file, nil
 }
 
-// UploadFile handles POST /v1/files (batch input only).
+// UploadFile handles POST /v1/files (purpose=batch only). The file is
+// priced before it is forwarded, and recorded as the caller's on success.
 func (h *Handler) UploadFile(c *fiber.Ctx) error {
 	userID, ok := h.batchUser(c)
 	if !ok {
@@ -189,7 +199,7 @@ func (h *Handler) UploadFile(c *fiber.Ctx) error {
 	status, rct, resp, err := bp.Forward(c.Context(), http.MethodPost, "/files", ct, body)
 	if err != nil || status >= 500 {
 		logUpstreamFailure(parsed.provider, "-", "file upload", status, err, resp)
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(parsed.provider, status, err), "upstream_error"))
+		return failUpstream(c, parsed.provider, status, err, resp)
 	}
 	if status < 300 {
 		var f struct {
@@ -207,7 +217,8 @@ func (h *Handler) UploadFile(c *fiber.Ctx) error {
 	return reply(c, status, rct, resp)
 }
 
-// CreateBatch handles POST /v1/batches.
+// CreateBatch handles POST /v1/batches. The input file must be one the
+// caller uploaded through FitGuard, so its price is known.
 func (h *Handler) CreateBatch(c *fiber.Ctx) error {
 	userID, ok := h.batchUser(c)
 	if !ok {
@@ -233,10 +244,16 @@ func (h *Handler) CreateBatch(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(errorJSON("provider "+file.Provider+" is not configured for batches", "invalid_request_error"))
 	}
 
-	// A gate, not a hold: the batch runs for hours, so nothing is kept
-	// reserved. The real cost is logged when it settles.
+	// A gate, not a hold: the batch runs for hours, so the reservation is
+	// released at once and the real cost is logged when it settles. The
+	// estimates of this user's batches still running are added to the
+	// check, or one small file could start any number of batches.
 	if h.Budget != nil {
-		result, release, err := h.Budget.Reserve(c.Context(), userID, file.EstimatedUSD)
+		held, err := h.Store.UnsettledBatchEstimate(c.Context(), userID)
+		if err != nil {
+			warnf("reading running batches for %s: %v", userID, err)
+		}
+		result, release, err := h.Budget.Reserve(c.Context(), userID, file.EstimatedUSD+held)
 		if err != nil {
 			warnf("budget check failed for %s: %v", userID, err)
 		} else if !result.Allowed {
@@ -251,7 +268,7 @@ func (h *Handler) CreateBatch(c *fiber.Ctx) error {
 	status, rct, resp, err := bp.Forward(c.Context(), http.MethodPost, "/batches", "application/json", body)
 	if err != nil || status >= 500 {
 		logUpstreamFailure(file.Provider, "-", "batch create", status, err, resp)
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(file.Provider, status, err), "upstream_error"))
+		return failUpstream(c, file.Provider, status, err, resp)
 	}
 	if status < 300 {
 		if b, ok := batchFromResponse(resp); ok {
@@ -270,6 +287,7 @@ func (h *Handler) CreateBatch(c *fiber.Ctx) error {
 	return reply(c, status, rct, resp)
 }
 
+// batchObject is the part of an upstream batch that FitGuard tracks.
 type batchObject struct {
 	ID           string `json:"id"`
 	Endpoint     string `json:"endpoint"`
@@ -286,7 +304,8 @@ func batchFromResponse(resp []byte) (batchObject, bool) {
 	return b, true
 }
 
-// GetBatch handles GET /v1/batches/:id.
+// GetBatch handles GET /v1/batches/:id. It also records the latest status,
+// and settles the cost if the batch has ended.
 func (h *Handler) GetBatch(c *fiber.Ctx) error {
 	userID, ok := h.batchUser(c)
 	if !ok {
@@ -306,7 +325,7 @@ func (h *Handler) GetBatch(c *fiber.Ctx) error {
 	status, rct, resp, err := bp.Forward(c.Context(), http.MethodGet, "/batches/"+b.BatchID, "", nil)
 	if err != nil || status >= 500 {
 		logUpstreamFailure(b.Provider, "-", "batch get", status, err, resp)
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(b.Provider, status, err), "upstream_error"))
+		return failUpstream(c, b.Provider, status, err, resp)
 	}
 	if status < 300 {
 		if obj, ok := batchFromResponse(resp); ok {
@@ -336,7 +355,7 @@ func (h *Handler) CancelBatch(c *fiber.Ctx) error {
 	status, rct, resp, err := bp.Forward(c.Context(), http.MethodPost, "/batches/"+b.BatchID+"/cancel", "application/json", []byte("{}"))
 	if err != nil || status >= 500 {
 		logUpstreamFailure(b.Provider, "-", "batch cancel", status, err, resp)
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(b.Provider, status, err), "upstream_error"))
+		return failUpstream(c, b.Provider, status, err, resp)
 	}
 	if status < 300 {
 		if obj, ok := batchFromResponse(resp); ok {
@@ -346,15 +365,16 @@ func (h *Handler) CancelBatch(c *fiber.Ctx) error {
 	return reply(c, status, rct, resp)
 }
 
-// ListBatches is deliberately unsupported: the upstream list is account
-// wide, and returning it would expose other users' batches.
+// ListBatches answers 501. The upstream list covers the whole account, so
+// passing it on would show every user's batches.
 func (h *Handler) ListBatches(c *fiber.Ctx) error {
 	return c.Status(fiber.StatusNotImplemented).JSON(errorJSON(
 		"listing batches is not supported through FitGuard; fetch a batch by id (GET /v1/batches/{id})", "invalid_request_error"))
 }
 
-// GetFile handles GET /v1/files/:id and GET /v1/files/:id/content, for the
-// caller's own uploads and the output/error files of their own batches.
+// GetFile handles GET /v1/files/:id and /v1/files/:id/content. It serves
+// only the caller's own uploads and the output or error files of their own
+// batches. Anything else is a 404.
 func (h *Handler) GetFile(c *fiber.Ctx) error {
 	userID, ok := h.batchUser(c)
 	if !ok {
@@ -381,13 +401,13 @@ func (h *Handler) GetFile(c *fiber.Ctx) error {
 	status, rct, resp, err := bp.Forward(c.Context(), http.MethodGet, path, "", nil)
 	if err != nil || status >= 500 {
 		logUpstreamFailure(provider, "-", "file get", status, err, resp)
-		return c.Status(fiber.StatusBadGateway).JSON(errorJSON(clientFailureMessage(provider, status, err), "upstream_error"))
+		return failUpstream(c, provider, status, err, resp)
 	}
 	return reply(c, status, rct, resp)
 }
 
-// observeBatch records the latest status and, once the batch has reached an
-// end state, settles its cost.
+// observeBatch records the latest status and settles the cost once the
+// batch has ended.
 func (h *Handler) observeBatch(ctx context.Context, b logging.Batch, obj batchObject) {
 	if err := h.Store.UpdateBatchStatus(ctx, b.BatchID, obj.Status, obj.OutputFileID, obj.ErrorFileID); err != nil {
 		warnf("updating batch %s: %v", b.BatchID, err)
@@ -401,8 +421,8 @@ func (h *Handler) observeBatch(ctx context.Context, b logging.Batch, obj batchOb
 	}
 }
 
-// StartBatchSettler polls unfinished batches until ctx ends, so their cost
-// is logged even when nobody asks for the batch again.
+// StartBatchSettler polls unsettled batches every interval until ctx ends,
+// so a batch's cost is logged even if nobody asks for it again.
 func (h *Handler) StartBatchSettler(ctx context.Context, every time.Duration) {
 	go func() {
 		t := time.NewTicker(every)
@@ -418,6 +438,8 @@ func (h *Handler) StartBatchSettler(ctx context.Context, every time.Duration) {
 	}()
 }
 
+// pollBatches checks each unsettled batch once. A batch whose provider is
+// gone or whose lookup fails is skipped and tried again next time.
 func (h *Handler) pollBatches(ctx context.Context) {
 	pending, err := h.Store.PendingBatches(ctx)
 	if err != nil {
@@ -441,9 +463,9 @@ func (h *Handler) pollBatches(ctx context.Context) {
 	}
 }
 
-// settleBatch prices a finished batch from its output file and logs one row
-// per model. Claiming the batch comes before logging, so two instances
-// settling at once can't both log it.
+// settleBatch prices an ended batch from its output file and logs one row
+// per model. The batch is claimed before logging, so two instances
+// settling it at once can't both log it.
 func (h *Handler) settleBatch(ctx context.Context, b logging.Batch) error {
 	if b.Settled {
 		return nil
@@ -493,21 +515,21 @@ func (h *Handler) settleBatch(ctx context.Context, b logging.Batch) error {
 	return nil
 }
 
-// chargeSettledCost makes a settled batch count against the budget
-// backend. The in-process backend reads spend from the request log, which
-// already has the row; a shared (Redis) backend keeps its own counter and
-// needs telling. It's a charge, not a check: the work already happened.
+// chargeSettledCost adds a settled batch's cost to the budget backend. The
+// local backend reads spend from the log, which already has the row. Redis
+// keeps its own counter and needs telling.
 func (h *Handler) chargeSettledCost(ctx context.Context, userID string, usd float64) {
-	if h.Budget == nil || usd <= 0 {
+	ch, ok := h.Budget.(budget.Charger)
+	if !ok || usd <= 0 {
 		return
 	}
-	if _, release, err := h.Budget.Reserve(ctx, userID, usd); err == nil {
-		release(usd)
+	if err := ch.Charge(ctx, userID, usd); err != nil {
+		warnf("adding settled batch cost for %s to the budget counter: %v", userID, err)
 	}
 }
 
-// sumBatchOutput totals token usage per model across the lines of a batch
-// output file. Failed lines carry no usage and add nothing.
+// sumBatchOutput totals token usage per model over a batch output file.
+// Lines that didn't return 200 are not billed and add nothing.
 func sumBatchOutput(data []byte) map[string]cost.TokenUsage {
 	out := map[string]cost.TokenUsage{}
 	for _, line := range bytes.Split(data, []byte("\n")) {

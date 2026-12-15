@@ -1,3 +1,9 @@
+// Gemini adapter: turns OpenAI-shaped chat, embeddings, image and speech
+// requests into Google Generative Language API calls and the answers back
+// into OpenAI shape. Chat and embeddings use generateContent and
+// embedContent; images and speech use the newer /interactions endpoint.
+// Request mapping is in buildGeminiRequest, token counts in toUsage.
+
 package proxy
 
 import (
@@ -15,20 +21,21 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/cost"
 )
 
-// GeminiProvider translates OpenAI-shaped chat/completions and embeddings
-// requests to and from Google's Generative Language API, including
-// multimodal content, tool calling, and streaming.
+// GeminiProvider sends OpenAI-shaped requests to Google's Gemini API,
+// including images, tool calls and streaming.
 type GeminiProvider struct {
 	BaseURL string // e.g. "https://generativelanguage.googleapis.com/v1beta"
 	APIKey  string
 	Client  *http.Client
 }
 
+// NewGeminiProvider builds a provider for baseURL. Note the client
+// timeout covers the whole response, including the body of a stream.
 func NewGeminiProvider(baseURL, apiKey string) *GeminiProvider {
 	return &GeminiProvider{
 		BaseURL: baseURL,
 		APIKey:  apiKey,
-		Client:  &http.Client{Timeout: 120 * time.Second},
+		Client:  newUpstreamClient(),
 	}
 }
 
@@ -83,11 +90,10 @@ type geminiFunctionDeclaration struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
-// buildGeminiRequest converts an OpenAI-shaped chat/completions request
-// into Gemini's generateContent shape: system messages become
-// systemInstruction, "assistant" becomes role "model", image_url parts
-// become inlineData blocks, and tool_calls/results become
-// functionCall/functionResponse parts.
+// buildGeminiRequest converts an OpenAI chat request to Gemini's
+// generateContent shape. System messages become systemInstruction,
+// "assistant" becomes role "model", image_url parts become inlineData,
+// and tool calls and results become functionCall and functionResponse.
 func buildGeminiRequest(rawBody []byte, model string) (geminiRequest, error) {
 	var oaiReq openAIChatRequest
 	if err := json.Unmarshal(rawBody, &oaiReq); err != nil {
@@ -95,16 +101,15 @@ func buildGeminiRequest(rawBody []byte, model string) (geminiRequest, error) {
 	}
 
 	gReq := geminiRequest{}
-	if oaiReq.Temperature != nil || oaiReq.MaxTokens != nil {
+	if limit := oaiReq.maxTokens(); oaiReq.Temperature != nil || limit != nil {
 		gReq.GenerationConfig = &geminiGenerationConfig{
 			Temperature:     oaiReq.Temperature,
-			MaxOutputTokens: oaiReq.MaxTokens,
+			MaxOutputTokens: limit,
 		}
 	}
 
-	// Gemini correlates a function result to its call by name, not by
-	// call ID like OpenAI does, so tool_call_id has to be resolved to a
-	// name from the assistant message that issued it.
+	// Gemini matches a function result to its call by name, not by ID,
+	// so each tool_call_id is looked up in the assistant's tool calls.
 	toolCallNames := map[string]string{}
 	for _, m := range oaiReq.Messages {
 		for _, tc := range m.ToolCalls {
@@ -115,7 +120,7 @@ func buildGeminiRequest(rawBody []byte, model string) (geminiRequest, error) {
 	var systemParts []string
 	for _, m := range oaiReq.Messages {
 		switch m.Role {
-		case "system":
+		case "system", "developer": // "developer" is OpenAI's newer name for system
 			text, _ := parseOpenAIContent(m.Content)
 			if text != "" {
 				systemParts = append(systemParts, text)
@@ -158,8 +163,8 @@ func buildGeminiRequest(rawBody []byte, model string) (geminiRequest, error) {
 				if inline := parseGeminiInlineImage(part.ImageURL.URL); inline != nil {
 					parts = append(parts, geminiPart{InlineData: inline})
 				}
-				// Remote URLs are dropped, not fetched: fitguard doesn't
-				// make server-side requests to caller-supplied URLs.
+				// Remote URLs are dropped, not fetched: FitGuard never
+				// requests a URL the caller supplied.
 			}
 		}
 		for _, tc := range m.ToolCalls {
@@ -190,7 +195,7 @@ func buildGeminiRequest(rawBody []byte, model string) (geminiRequest, error) {
 	if len(funcDecls) > 0 {
 		gReq.Tools = []geminiTool{{FunctionDeclarations: funcDecls}}
 	}
-	// tool_choice has no direct Gemini equivalent; left untranslated.
+	// tool_choice is not translated, so "none" and "required" are ignored.
 
 	return gReq, nil
 }
@@ -223,14 +228,13 @@ type geminiUsageMetadata struct {
 	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 	TotalTokenCount         int `json:"totalTokenCount"`
 	CachedContentTokenCount int `json:"cachedContentTokenCount"`
-	// ThoughtsTokenCount is reported apart from candidatesTokenCount, but
-	// Google bills it as output ("response pricing is the sum of output
-	// tokens and thinking tokens"), so leaving it out under-reported every
-	// thinking-model request.
+	// ThoughtsTokenCount is reported apart from candidatesTokenCount but
+	// billed as output. Leave it out and thinking models look cheap.
 	ThoughtsTokenCount int `json:"thoughtsTokenCount"`
 }
 
-// toUsage: promptTokenCount already includes cached content, like OpenAI.
+// toUsage maps Gemini's counts to Usage. promptTokenCount already includes
+// cached tokens, as with OpenAI.
 func (m geminiUsageMetadata) toUsage() Usage {
 	return Usage{
 		PromptTokens:     m.PromptTokenCount,
@@ -239,6 +243,8 @@ func (m geminiUsageMetadata) toUsage() Usage {
 	}
 }
 
+// mapGeminiFinishReason turns Gemini's finishReason into OpenAI's
+// finish_reason. Unknown reasons count as "stop".
 func mapGeminiFinishReason(reason string) string {
 	switch reason {
 	case "STOP":
@@ -254,9 +260,8 @@ func mapGeminiFinishReason(reason string) string {
 	}
 }
 
-// splitGeminiParts separates a Gemini response's first candidate into
-// text and OpenAI-shaped tool_calls. Gemini has no call-ID concept, so
-// an ID is synthesized to fill the OpenAI shape.
+// splitGeminiParts splits the first candidate into text and OpenAI-shaped
+// tool_calls. Gemini calls have no ID, so one is made up.
 func splitGeminiParts(candidates []geminiCandidate) (text string, toolCalls []map[string]any) {
 	if len(candidates) == 0 {
 		return "", nil
@@ -283,15 +288,15 @@ func splitGeminiParts(candidates []geminiCandidate) (text string, toolCalls []ma
 	return sb.String(), toolCalls
 }
 
-// post is the shared request/response plumbing for Gemini's non-streaming
-// endpoints: auth header, size-capped body read, common error shape.
+// post sends a non-streaming request to Gemini: auth header, size-capped
+// read, and an error for any status of 400 or above.
 func (p *GeminiProvider) post(ctx context.Context, url string, body []byte) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return nil, 0, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	// Header form, not "?key=": a query-string key ends up in access logs.
+	// Header, not "?key=": a key in the URL ends up in logs and errors.
 	req.Header.Set("x-goog-api-key", p.APIKey)
 
 	resp, err := p.Client.Do(req)
@@ -310,6 +315,8 @@ func (p *GeminiProvider) post(ctx context.Context, url string, body []byte) ([]b
 	return respBody, resp.StatusCode, nil
 }
 
+// ChatCompletion sends a chat request to generateContent and rebuilds the
+// answer as an OpenAI chat.completion.
 func (p *GeminiProvider) ChatCompletion(ctx context.Context, model string, rawBody []byte) ([]byte, Usage, string, int, error) {
 	gReq, err := buildGeminiRequest(rawBody, model)
 	if err != nil {
@@ -393,6 +400,8 @@ type geminiBatchEmbedResponse struct {
 	} `json:"embeddings"`
 }
 
+// Embeddings embeds one string with embedContent, or several with
+// batchEmbedContents, and returns an OpenAI embeddings list.
 func (p *GeminiProvider) Embeddings(ctx context.Context, model string, rawBody []byte) ([]byte, Usage, int, error) {
 	var payload map[string]any
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
@@ -433,8 +442,8 @@ func (p *GeminiProvider) Embeddings(ctx context.Context, model string, rawBody [
 		data[i] = map[string]any{"object": "embedding", "index": i, "embedding": e}
 	}
 
-	// Gemini's embedding endpoints don't return token usage, so it's
-	// estimated from the request text rather than billed as free.
+	// Gemini's embedding endpoints return no token count, so it is
+	// estimated from the input text rather than logged as free.
 	promptTokens := cost.EstimateEmbeddingTokens(payload)
 	usage := Usage{PromptTokens: promptTokens}
 
@@ -492,11 +501,14 @@ func (p *GeminiProvider) embedBatch(ctx context.Context, model string, texts []s
 
 // --- Streaming ---
 
+// geminiStreamSession is an open, successful stream waiting for Relay.
 type geminiStreamSession struct {
 	resp  *http.Response
 	model string
 }
 
+// OpenStream starts streamGenerateContent with alt=sse, so Gemini sends
+// SSE events instead of one long JSON array.
 func (p *GeminiProvider) OpenStream(ctx context.Context, model string, rawBody []byte) (StreamSession, int, error) {
 	gReq, err := buildGeminiRequest(rawBody, model)
 	if err != nil {
@@ -523,7 +535,7 @@ func (p *GeminiProvider) OpenStream(ctx context.Context, model string, rawBody [
 	if resp.StatusCode >= 400 {
 		defer resp.Body.Close()
 		errBody, _ := readUpstreamBody(resp.Body)
-		return nil, resp.StatusCode, fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, errBody)
+		return nil, resp.StatusCode, &streamOpenError{resp.StatusCode, errBody}
 	}
 	return &geminiStreamSession{resp: resp, model: model}, resp.StatusCode, nil
 }
@@ -532,9 +544,8 @@ func (s *geminiStreamSession) Close() error {
 	return s.resp.Body.Close()
 }
 
-// Relay reads Gemini's SSE stream, where each "data:" line is a complete
-// GenerateContentResponse chunk, and translates each into an
-// OpenAI-shaped chunk as it arrives.
+// Relay reads Gemini's SSE stream, where each "data:" line is a whole
+// response object, and sends each on as OpenAI chunks as it arrives.
 func (s *geminiStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, Usage, string, error) {
 	defer s.resp.Body.Close()
 
@@ -559,8 +570,7 @@ func (s *geminiStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, 
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			continue
 		}
-		// Counts are cumulative across chunks, so a later chunk's non-zero
-		// values supersede earlier ones.
+		// Counts are running totals, so the latest non-zero value wins.
 		u := chunk.UsageMetadata.toUsage()
 		if u.PromptTokens > 0 {
 			usage.PromptTokens, usage.CachedTokens = u.PromptTokens, u.CachedTokens
@@ -608,7 +618,10 @@ func (s *geminiStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, 
 	}
 
 	if finishReason == "" {
-		finishReason = "stop"
+		// Gemini's last chunk carries a finishReason. Without one the
+		// connection closed early and the answer may be cut off.
+		return text.String(), finalizeToolCalls(toolCallOrder, toolCalls), usage, finishReason,
+			fmt.Errorf("gemini stream ended before its final chunk")
 	}
 	if err := writeSSEChunk(w, openAIChunk(id, s.model, created, map[string]any{}, &finishReason)); err != nil {
 		return text.String(), finalizeToolCalls(toolCallOrder, toolCalls), usage, finishReason, err
@@ -619,18 +632,14 @@ func (s *geminiStreamSession) Relay(w *bufio.Writer) (string, []map[string]any, 
 	return text.String(), finalizeToolCalls(toolCallOrder, toolCalls), usage, finishReason, nil
 }
 
-// --- Images and audio, via Gemini's unified /interactions endpoint ---
+// --- Images and audio, via Gemini's /interactions endpoint ---
 //
-// Distinct from generateContent (used by ChatCompletion/Embeddings above):
-// image and speech generation live behind this newer surface. Schema
-// confirmed against Google's own current docs (ai.google.dev/api/interactions-api
-// and .../docs/interactions-breaking-changes-may-2026, checked 2026-09):
-// requests need the "Api-Revision: 2026-05-20" header and a "response_format"
-// discriminator; responses are a "steps" array (the May 2026 schema — the
-// prior flat "outputs"/"output_image" shape this replaced is gone as of
-// that migration). Still not exercised against a live API key — the shapes
-// below are correct per the docs, not proven by a real response yet.
+// Image and speech generation use /interactions, not generateContent.
+// Requests need the Api-Revision header and a "response_format"; replies
+// are a "steps" array. Shapes follow ai.google.dev/api/interactions-api
+// (checked 2026-09) but have not been tried against a live key yet.
 
+// geminiAPIRevision is the /interactions schema version these shapes match.
 const geminiAPIRevision = "2026-05-20"
 
 type geminiInteractionRequest struct {
@@ -667,10 +676,9 @@ type geminiInteractionMedia struct {
 	MimeType string `json:"mime_type,omitempty"`
 }
 
-// firstMediaOfType scans every step's content (not just "model_output"
-// steps specifically — the docs don't guarantee media never appears
-// elsewhere, and matching on content type directly is more robust than
-// assuming step-type placement) for the first block of the given type.
+// firstMediaOfType returns the first content block of the given type in
+// any step. It checks every step, not only "model_output", because the
+// docs do not promise where media appears.
 func firstMediaOfType(steps []geminiInteractionStep, mediaType string) *geminiInteractionMedia {
 	for _, step := range steps {
 		for _, c := range step.Content {
@@ -682,6 +690,8 @@ func firstMediaOfType(steps []geminiInteractionStep, mediaType string) *geminiIn
 	return nil
 }
 
+// ImageGeneration makes one image from "prompt" and returns it as
+// b64_json. Other OpenAI options (n, size...) are ignored.
 func (p *GeminiProvider) ImageGeneration(ctx context.Context, model string, rawBody []byte) ([]byte, int, int, error) {
 	var payload map[string]any
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
@@ -727,6 +737,8 @@ func (p *GeminiProvider) ImageGeneration(ctx context.Context, model string, rawB
 	return outBody, 1, statusCode, nil
 }
 
+// AudioSpeech speaks "input" in "voice" and returns the decoded audio.
+// response_format is ignored: the audio is whatever format Gemini sends.
 func (p *GeminiProvider) AudioSpeech(ctx context.Context, model string, rawBody []byte) ([]byte, int, int, error) {
 	var payload map[string]any
 	if err := json.Unmarshal(rawBody, &payload); err != nil {
@@ -772,10 +784,8 @@ func (p *GeminiProvider) AudioSpeech(ctx context.Context, model string, rawBody 
 	return audioBytes, len(input), statusCode, nil
 }
 
-// postInteraction is like post, but targets /interactions and sets the
-// Api-Revision header the new (May 2026) schema requires — generateContent
-// (used by ChatCompletion/Embeddings) doesn't need it, so this doesn't
-// touch the shared post() helper those use.
+// postInteraction is post for /interactions. It adds the Api-Revision
+// header, which generateContent does not want, so post stays separate.
 func (p *GeminiProvider) postInteraction(ctx context.Context, body []byte) ([]byte, int, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+"/interactions", bytes.NewReader(body))
 	if err != nil {
@@ -801,10 +811,8 @@ func (p *GeminiProvider) postInteraction(ctx context.Context, body []byte) ([]by
 	return respBody, resp.StatusCode, nil
 }
 
-// AudioTranscription: Gemini understands audio as multimodal chat input
-// (generateContent), but has no dedicated /v1/audio/transcriptions-shaped
-// endpoint confirmed at time of writing — left unsupported rather than
-// guessed at. Route transcription requests to openai/groq/together.
+// AudioTranscription always errors. Gemini can hear audio in chat, but
+// has no transcription endpoint shaped like OpenAI's, so it is not wired.
 func (p *GeminiProvider) AudioTranscription(ctx context.Context, model string, audio io.Reader, filename string, formFields map[string]string) ([]byte, float64, int, error) {
 	return nil, 0, 0, fmt.Errorf("gemini transcription is not supported by this gateway yet; route audio/transcriptions requests to an openai/groq/together model instead")
 }

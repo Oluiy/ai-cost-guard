@@ -1,3 +1,8 @@
+// RedisEnforcer keeps each user's daily spend in one Redis key, so every
+// FitGuard instance behind a load balancer shares the same ledger. Keys
+// are fitguard:budget:<user>:<UTC date>. The check and the reservation
+// happen in one Lua script, so parallel requests can't both pass.
+
 package budget
 
 import (
@@ -9,9 +14,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// RedisEnforcer enforces per-user daily budgets using Redis as a shared,
-// atomic ledger, correct across multiple fitguard instances behind a
-// load balancer, unlike MemoryEnforcer.
+// RedisEnforcer enforces per-user daily budgets with Redis as a shared
+// ledger. Unlike MemoryEnforcer it never reads the request log: the Redis
+// key is the only record of today's spend.
 type RedisEnforcer struct {
 	client     *redis.Client
 	users      BudgetLookup
@@ -19,7 +24,7 @@ type RedisEnforcer struct {
 	failClosed bool
 }
 
-// SetFailClosed makes Reserve reject users with no configured budget
+// SetFailClosed makes Reserve refuse users with no configured budget
 // instead of treating them as unlimited. See
 // config.BudgetBackendConfig.FailClosed.
 func (e *RedisEnforcer) SetFailClosed(failClosed bool) {
@@ -39,7 +44,8 @@ func NewRedisEnforcer(url string, users BudgetLookup) (*RedisEnforcer, error) {
 	return &RedisEnforcer{client: client, users: users, prefix: "fitguard:budget:"}, nil
 }
 
-// budgetKeyTTL bounds how long a day's budget key lives.
+// budgetKeyTTL lets a day's key outlive the day a little, so a request
+// that settles just after midnight still finds its key.
 const budgetKeyTTL = 26 * time.Hour
 
 // reserveScript atomically checks and commits a reservation in one round trip.
@@ -56,8 +62,8 @@ redis.call('EXPIRE', KEYS[1], ttl)
 return {1, tostring(current)}
 `)
 
-// reconcileScript applies a (possibly negative) delta to true up a
-// reservation's estimate to the request's real cost.
+// reconcileScript adds actual minus estimate to the key. The delta is
+// negative when the request cost less than reserved.
 var reconcileScript = redis.NewScript(`
 local delta = tonumber(ARGV[1])
 if delta ~= 0 then
@@ -66,15 +72,34 @@ end
 return 1
 `)
 
+// chargeScript adds unconditionally and keeps the key's expiry.
+var chargeScript = redis.NewScript(`
+redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[2])
+return 1
+`)
+
+// Charge adds usd to today's counter for userID, even past the limit.
+// Going through Reserve instead would drop the cost of exactly the users
+// who most need charging: the ones it would push over.
+func (e *RedisEnforcer) Charge(ctx context.Context, userID string, usd float64) error {
+	if usd <= 0 {
+		return nil
+	}
+	return chargeScript.Run(ctx, e.client, []string{e.key(userID)}, usd, budgetKeyTTL.Seconds()).Err()
+}
+
 func (e *RedisEnforcer) key(userID string) string {
 	return e.prefix + userID + ":" + time.Now().UTC().Format("2006-01-02")
 }
 
-// reconcileTimeout bounds the best-effort Release call.
+// reconcileTimeout bounds Release, which runs after the response and so
+// can't use the request's context.
 const reconcileTimeout = 5 * time.Second
 
+// Reserve works like MemoryEnforcer.Reserve. A Redis error is returned as
+// an error, not a denial.
 func (e *RedisEnforcer) Reserve(ctx context.Context, userID string, estimatedCost float64) (Result, Release, error) {
-	// Same semantics as MemoryEnforcer.
 	budget, skip, denied := checkConfigured(e.users, userID, e.failClosed)
 	if denied != nil {
 		return *denied, noopRelease, nil
@@ -85,27 +110,37 @@ func (e *RedisEnforcer) Reserve(ctx context.Context, userID string, estimatedCos
 
 	key := e.key(userID)
 
+	// fail_closed means "can't check" is "refuse", as in MemoryEnforcer.
+	// Every caller lets a request through on an error, so returning one
+	// while Redis is down would make fail_closed do nothing.
+	fail := func(err error) (Result, Release, error) {
+		if e.failClosed {
+			return Result{Allowed: false, Reason: "budget lookup failed and budget.fail_closed is enabled"}, noopRelease, nil
+		}
+		return Result{}, noopRelease, err
+	}
+
 	res, err := reserveScript.Run(ctx, e.client, []string{key},
 		estimatedCost, budget.DailyLimitUSD, budgetKeyTTL.Seconds()).Result()
 	if err != nil {
-		return Result{}, noopRelease, fmt.Errorf("checking budget for %s via redis: %w", userID, err)
+		return fail(fmt.Errorf("checking budget for %s via redis: %w", userID, err))
 	}
 
 	arr, ok := res.([]interface{})
 	if !ok || len(arr) != 2 {
-		return Result{}, noopRelease, fmt.Errorf("unexpected response shape from redis budget script: %#v", res)
+		return fail(fmt.Errorf("unexpected response shape from redis budget script: %#v", res))
 	}
 	allowed, ok := arr[0].(int64)
 	if !ok {
-		return Result{}, noopRelease, fmt.Errorf("unexpected \"allowed\" type from redis budget script: %#v (want int64)", arr[0])
+		return fail(fmt.Errorf("unexpected \"allowed\" type from redis budget script: %#v (want int64)", arr[0]))
 	}
 	currentStr, ok := arr[1].(string)
 	if !ok {
-		return Result{}, noopRelease, fmt.Errorf("unexpected \"current\" type from redis budget script: %#v (want string)", arr[1])
+		return fail(fmt.Errorf("unexpected \"current\" type from redis budget script: %#v (want string)", arr[1]))
 	}
 	current, err := strconv.ParseFloat(currentStr, 64)
 	if err != nil {
-		return Result{}, noopRelease, fmt.Errorf("parsing redis budget script response %q: %w", currentStr, err)
+		return fail(fmt.Errorf("parsing redis budget script response %q: %w", currentStr, err))
 	}
 
 	if allowed == 0 {
@@ -124,7 +159,8 @@ func (e *RedisEnforcer) Reserve(ctx context.Context, userID string, estimatedCos
 		}
 		rctx, cancel := context.WithTimeout(context.Background(), reconcileTimeout)
 		defer cancel()
-		// Best-effort: the reservation already succeeded regardless.
+		// Best effort: if this fails, the estimate stays counted, which
+		// over-reports rather than hides spend.
 		_ = reconcileScript.Run(rctx, e.client, []string{key}, delta).Err()
 	}
 

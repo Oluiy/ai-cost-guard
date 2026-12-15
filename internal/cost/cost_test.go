@@ -137,3 +137,74 @@ func TestAnthropicCurrentModelsHaveExplicitEntries(t *testing.T) {
 		}
 	}
 }
+
+// A dearer variant must not borrow its base model's price, but a dated
+// version of a listed model still should.
+func TestLookup_OnlyVersionEndingsMatchByPrefix(t *testing.T) {
+	o1, _ := Lookup("o1")
+	if p, _ := Lookup("o1-pro"); p.InputPer1K == o1.InputPer1K {
+		t.Fatal("o1-pro priced as o1")
+	}
+	if p, known := Lookup("gpt-5-mega-new"); known || p.InputPer1K != defaultPrice.InputPer1K {
+		t.Fatalf("unknown variant should get the default price, got %+v known=%v", p, known)
+	}
+	mini, _ := Lookup("gpt-4o-mini")
+	for _, dated := range []string{"gpt-4o-mini-2024-07-18", "gpt-4o-mini-latest"} {
+		if p, known := Lookup(dated); !known || p != mini {
+			t.Errorf("%s should be priced as gpt-4o-mini", dated)
+		}
+	}
+	if p, known := ProviderFor("gpt-4o-search-preview"); !known || p != "openai" {
+		t.Errorf("provider lookup should still accept any listed prefix, got %q %v", p, known)
+	}
+}
+
+func TestHasUnitPrice(t *testing.T) {
+	if !HasUnitPrice("dall-e-3", "image") || !HasUnitPrice("gpt-4o-transcribe", "transcription") {
+		t.Fatal("listed unit models should have a price")
+	}
+	if HasUnitPrice("some-new-image-model", "image") || HasUnitPrice("gpt-4o", "speech") {
+		t.Fatal("a model with no unit price must report none")
+	}
+}
+
+// "groq/llama-..." is how a caller forces a provider. It must get the
+// model's real price, not the $15/$75 unknown-model default.
+func TestLookup_RoutingPrefixIsIgnored(t *testing.T) {
+	want, _ := Lookup("llama-3.1-8b-instant")
+	if got, ok := Lookup("groq/llama-3.1-8b-instant"); !ok || got != want {
+		t.Errorf("groq/llama-3.1-8b-instant = %+v, %v; want %+v", got, ok, want)
+	}
+	if got := StripProvider("meta-llama/Llama-3-70b-chat-hf"); got != "meta-llama/Llama-3-70b-chat-hf" {
+		t.Errorf("a real Together id lost its org: %q", got)
+	}
+	if _, ok := Lookup("together/whisper-large-v3"); !ok {
+		t.Error("the listed together/whisper-large-v3 entry no longer matches")
+	}
+}
+
+func TestEstimateWorstCaseCost_HostileLimits(t *testing.T) {
+	base := EstimateWorstCaseCost("gpt-4o", map[string]any{"max_tokens": 1000.0})
+	if got := EstimateWorstCaseCost("gpt-4o", map[string]any{"max_completion_tokens": 1000.0}); got != base {
+		t.Errorf("max_completion_tokens estimate = %v, want %v (same as max_tokens)", got, base)
+	}
+	if got := EstimateWorstCaseCost("gpt-4o", map[string]any{"max_tokens": 1000.0, "n": 4.0}); got <= 3*base {
+		t.Errorf("n=4 estimate = %v, want about 4x %v", got, base)
+	}
+	if got := EstimateWorstCaseCost("gpt-4o", map[string]any{"max_tokens": 1e300}); got <= 0 {
+		t.Errorf("max_tokens=1e300 estimate = %v; a negative estimate frees budget", got)
+	}
+}
+
+// With no output limit set, Claude is reserved exactly what FitGuard sends
+// it (1024), and other models the high default.
+func TestEstimateWorstCaseCost_DefaultOutputPerProvider(t *testing.T) {
+	if got, want := EstimateWorstCaseCost("claude-sonnet-4-5", map[string]any{}),
+		Calculate("claude-sonnet-4-5", 1, AnthropicDefaultMaxTokens); got != want {
+		t.Errorf("claude estimate = %v, want %v", got, want)
+	}
+	if got, want := EstimateWorstCaseCost("gpt-4o", map[string]any{}),
+		Calculate("gpt-4o", 1, DefaultMaxTokensEstimate); got != want {
+		t.Errorf("gpt-4o estimate = %v, want %v", got, want)
+	}
+}

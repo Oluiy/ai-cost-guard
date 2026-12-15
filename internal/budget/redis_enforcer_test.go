@@ -10,11 +10,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// testRedisURL is used by every test in this file. Redis isn't a Go
-// dependency you get for free like SQLite (modernc.org/sqlite is pure Go
-// and needs nothing installed) — these tests need a real server, so they
-// skip cleanly if one isn't reachable rather than failing CI/local runs
-// that don't have Redis set up. Run `redis-server` locally to exercise them.
+// testRedisURL is used by every test in this file. They need a real Redis
+// server and skip when none is reachable. Run `redis-server` locally to
+// exercise them.
 const testRedisURL = "redis://localhost:6379/15" // db 15: unlikely to collide with real use
 
 func requireRedis(t *testing.T) *redis.Client {
@@ -117,13 +115,10 @@ func TestRedisEnforcer_ReleaseReconcilesToActualCost(t *testing.T) {
 	release2(3.99)
 }
 
-// This is the whole point of RedisEnforcer: two independent Enforcer
-// objects — standing in for two separate fitguard processes — sharing
-// nothing but Redis must still never jointly over-admit a user's budget.
-// MemoryEnforcer can't make this guarantee (each instance's in-flight map
-// is invisible to the other); this test would fail against two
-// MemoryEnforcers sharing only a common SQLite spend query, which is
-// exactly the gap this backend exists to close.
+// Two enforcers standing in for two FitGuard processes, sharing only
+// Redis, must never admit more than one budget between them. Two
+// MemoryEnforcers would fail this: neither sees the other's in-flight
+// reservations.
 func TestRedisEnforcer_TwoInstancesShareOneBudget(t *testing.T) {
 	requireRedis(t)
 	users := budgetMap{"alice": {DailyLimitUSD: 10}}
@@ -165,5 +160,25 @@ func TestRedisEnforcer_TwoInstancesShareOneBudget(t *testing.T) {
 	if admitted > 10 {
 		t.Fatalf("two instances jointly admitted %d requests at $1 each against a shared $10 limit; "+
 			"budget was over-committed across instances", admitted)
+	}
+}
+
+// With fail_closed, Redis being down must refuse, not return an error that
+// every caller treats as "let it through". Needs no Redis server.
+func TestRedisEnforcer_FailClosedWhenRedisIsDown(t *testing.T) {
+	e := &RedisEnforcer{
+		client: redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 200 * time.Millisecond}),
+		users:  budgetMap{"alice": {DailyLimitUSD: 5}},
+		prefix: "fitguard:budget:",
+	}
+	defer e.client.Close()
+
+	if _, _, err := e.Reserve(context.Background(), "alice", 1); err == nil {
+		t.Fatal("fail-open: expected an error for the caller to log")
+	}
+	e.SetFailClosed(true)
+	result, _, err := e.Reserve(context.Background(), "alice", 1)
+	if err != nil || result.Allowed {
+		t.Fatalf("fail-closed: want a refusal, got allowed=%v err=%v", result.Allowed, err)
 	}
 }

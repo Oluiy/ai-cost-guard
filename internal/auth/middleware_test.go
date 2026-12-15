@@ -66,18 +66,11 @@ func TestSetSessionCookie_ForwardedHTTPSSetsSecure(t *testing.T) {
 	}
 }
 
-// Documents a Fiber behavior that is easy to assume otherwise: with no
-// trusted proxies configured, IsProxyTrusted() returns true, so
-// X-Forwarded-Proto is honored from any caller and the cookie comes back
-// Secure.
-//
-// This is pinned as a test because the safety argument depends on it and
-// a future Fiber change would be worth noticing. It is not a
-// vulnerability: asserting the header only makes the caller's *own*
-// cookie more restrictive, and it cannot be injected into someone else's
-// request (browsers don't send X-Forwarded-Proto). Contrast c.IP(), which
-// also needs a non-empty ProxyHeader — the reason run.go leaves that
-// unset without trusted proxies, keeping the rate limiter unspoofable.
+// Pins a Fiber behavior the safety argument relies on: with no trusted
+// proxies, X-Forwarded-Proto is honored from any caller. That is harmless,
+// since it only makes the caller's own cookie stricter. c.IP() differs: it
+// also needs ProxyHeader, which run.go leaves empty without trusted
+// proxies, so the rate limiter can't be fooled that way.
 func TestSetSessionCookie_ForwardedProtoHonoredEvenWithoutTrustedProxies(t *testing.T) {
 	app := newLoginApp(nil) // no trusted proxies configured
 

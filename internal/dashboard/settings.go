@@ -1,3 +1,7 @@
+// Live settings endpoints: read and replace the settings the dashboard
+// may change (cache, budgets, fallbacks). What is editable is defined by
+// config.Editable; validation lives in config.Settings.Apply.
+
 package dashboard
 
 import (
@@ -6,9 +10,9 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/config"
 )
 
-// Settings serves the subset of configuration the dashboard may change,
-// as config.Editable rather than *config.Config, so provider keys and the
-// session secret can never end up in the response.
+// Settings returns the editable settings. It sends config.Editable, not
+// *config.Config, so provider keys and the session secret never leave
+// the server.
 func (h *Handler) Settings(c *fiber.Ctx) error {
 	if h.Live == nil {
 		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
@@ -21,9 +25,9 @@ func (h *Handler) Settings(c *fiber.Ctx) error {
 	return c.JSON(h.Live.Snapshot())
 }
 
-// UpdateSettings validates and applies a settings change. Not a PATCH:
-// the client sends the complete editable set and gets the applied result
-// back, avoiding ambiguity between "omitted" and "set to zero/false".
+// UpdateSettings validates and applies a settings change. The client sends
+// the full editable set, not a patch, so "left out" and "set to zero"
+// can't be confused. It answers with what was applied.
 func (h *Handler) UpdateSettings(c *fiber.Ctx) error {
 	if h.Live == nil {
 		return c.Status(fiber.StatusNotImplemented).JSON(fiber.Map{
@@ -41,8 +45,7 @@ func (h *Handler) UpdateSettings(c *fiber.Ctx) error {
 		})
 	}
 
-	// Apply validates before touching live state, so a rejected update
-	// leaves both the running config and the file exactly as they were.
+	// Apply validates first, so a rejected update changes nothing.
 	issuedKeys, err := h.Live.Apply(req)
 	if err != nil {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
@@ -59,7 +62,7 @@ func (h *Handler) UpdateSettings(c *fiber.Ctx) error {
 			"users":             resp.Users,
 			"providers":         resp.Providers,
 			"available_models":  resp.AvailableModels,
-			// Shown once: keys aren't retrievable again after this response.
+			// Shown once: the keys can't be read back later.
 			"issued_keys": issuedKeys,
 		})
 	}

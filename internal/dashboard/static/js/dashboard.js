@@ -1,7 +1,8 @@
-// FitGuard dashboard client. No framework, no build step — this is loaded
-// as a plain <script> alongside dashboard.css. Split into named functions
-// by concern (chart, tables, filters, nav, account, live connection) so
-// any one piece is easy to find and change without reading the whole file.
+// FitGuard dashboard client: a plain script, no framework or build step.
+// Sections below: filters, nav, chart, tables, requests view, report,
+// live SSE connection, theme, account, settings. All server values are
+// put on the page with textContent, never innerHTML, so user ids and
+// model names can't inject HTML. Keep it that way.
 (function () {
   "use strict";
 
@@ -10,9 +11,8 @@
   var state = loadFilters();
   var eventSource = null;
 
-  // Requests-view pagination — not persisted, always starts fresh: a
-  // stale offset from a previous session pointing past the end of a now-
-  // smaller filtered set would just render an empty page.
+  // Requests-view paging. Not saved: an old offset could point past the
+  // end of a smaller result and show an empty page.
   var requestsOffset = 0;
   var requestsLimit = 25;
   var requestsTotal = 0;
@@ -54,10 +54,8 @@
   function fmtTime(iso) {
     return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
   }
-  // Time-only (fmtTime) is ambiguous once the range spans more than a
-  // day — two requests 24h apart at the same time of day are otherwise
-  // indistinguishable in a table row. Falls back to date+time beyond
-  // "today", same threshold the chart already uses for its own labels.
+  // Time alone is ambiguous once a range spans more than a day, so add
+  // the date for anything but "today", as the chart does.
   function fmtRequestTime(iso) {
     var isTodayOnly = state.range === "today" && !(state.reportFrom && state.reportTo);
     if (isTodayOnly) return fmtTime(iso);
@@ -69,7 +67,7 @@
     );
   }
 
-  // ---------- Filters: range + user + view, persisted across reloads ----------
+  // ---------- Filters: range, user, provider and view, saved across reloads ----------
 
   function loadFilters() {
     var defaults;
@@ -89,10 +87,8 @@
     } catch (e) {
       defaults = { range: "today", user: "", provider: "", view: "overview", model: "", status: "", sort: "time", reportFrom: "", reportTo: "" };
     }
-    // A URL carrying its own filters (a shared/bookmarked link) takes
-    // priority over whatever's saved in this browser's local storage —
-    // otherwise opening a teammate's link would just show your own last
-    // session instead of the view they meant to share.
+    // Filters in the URL (a shared or bookmarked link) win over local
+    // storage, so a teammate's link shows what they meant to share.
     return applyURLParams(defaults);
   }
 
@@ -112,9 +108,9 @@
     return filters;
   }
 
-  // Mirrors the current filters into the URL (via replaceState, so every
-  // filter tweak doesn't spam the browser's back button) so the page can
-  // be bookmarked or handed to a teammate exactly as it looks right now.
+  // Copies the filters into the URL so the page can be bookmarked or
+  // shared as it is. replaceState keeps filter changes out of the Back
+  // button history.
   function syncURL() {
     var params = new URLSearchParams();
     if (state.view === "requests") params.set("view", "requests");
@@ -189,8 +185,8 @@
     });
   }
 
-  // Populates the user dropdown from the snapshot's all_users list without
-  // discarding the current selection if it's still valid.
+  // Fills the user dropdown from all_users, keeping the current choice if
+  // it is still listed.
   function syncUserOptions(allUsers) {
     var picker = document.getElementById("user-picker");
     var current = state.user;
@@ -208,9 +204,7 @@
     }
   }
 
-  // Same pattern as syncUserOptions: populate from the snapshot's
-  // all_providers list without discarding the current selection if it's
-  // still valid.
+  // Like syncUserOptions, for all_providers.
   function syncProviderOptions(allProviders) {
     var picker = document.getElementById("provider-picker");
     var current = state.provider;
@@ -243,10 +237,8 @@
   }
 
   function refresh() {
-    // The live connection always tracks the current range/user filter,
-    // even while the Requests view is active and the SSE-driven overview
-    // data isn't visible — otherwise switching back to Dashboard would
-    // show stale, wrongly-filtered data until the next filter change.
+    // Reconnect the live feed even on the Requests view, so going back to
+    // the overview doesn't show data for the old filters.
     if (eventSource) eventSource.close();
     reconnect();
 
@@ -278,11 +270,9 @@
       });
   }
 
-  // Static <select>s (status, sort) aren't populated from a server
-  // response the way user/model are, so nothing else sets their DOM
-  // value to match a filter restored from the URL or a fresh default —
-  // do that once, up front, rather than leaving them showing "All
-  // statuses"/"Newest first" while state.status/state.sort say otherwise.
+  // The status and sort dropdowns are not filled from the server, so set
+  // them once from the restored filters. Otherwise they show the default
+  // while a different filter is active.
   function restoreStaticPickers() {
     document.getElementById("status-picker").value = state.status || "";
     document.getElementById("sort-picker").value = state.sort || "time";
@@ -296,10 +286,8 @@
     if (state.view === "requests") {
       switchView("requests");
     }
-    // A shared/bookmarked report link (?from=&to=) should reproduce the
-    // full report — summary panel and CSV button included, not just the
-    // underlying table filter — so whoever opens it sees the same thing
-    // the sender did.
+    // A report link (?from=&to=) reopens the whole report, summary and
+    // CSV button included, not just the table filter.
     if (state.reportFrom && state.reportTo) {
       document.getElementById("report-from").value = state.reportFrom;
       document.getElementById("report-to").value = state.reportTo;
@@ -326,8 +314,7 @@
   }
 
   function switchView(view) {
-    // Leaving the settings pane with edits pending would drop them with
-    // no indication anything was lost.
+    // Leaving settings with unsaved edits would drop them silently.
     if (state.view === "settings" && view !== "settings" && hasUnsavedSettings()) {
       if (!window.confirm("You have unsaved settings changes. Leave without saving?")) {
         return;
@@ -348,11 +335,9 @@
     var titles = { requests: "All requests", settings: "Settings", overview: "Cost dashboard" };
     document.getElementById("view-title").textContent = titles[view] || "Cost dashboard";
 
-    // The range/user pickers filter spend data; they mean nothing on a
-    // configuration form, so hide the whole bar there. Note the class is
-    // .filters — querying a name that doesn't exist returns null and the
-    // guard below would swallow it, leaving the controls visible with no
-    // error anywhere.
+    // Filters mean nothing on the settings form, so hide the bar there.
+    // If the .filters class is renamed, update it here: a missing element
+    // fails silently.
     var filters = document.querySelector(".filters");
     if (filters) filters.hidden = view === "settings";
 
@@ -399,9 +384,8 @@
     var gap = 2;
     var ns = "http://www.w3.org/2000/svg";
 
-    // Y-axis context (just the floor and the scale's ceiling) — without
-    // this, an empty-looking chart and a $500/day chart render as the
-    // exact same shape, since bars are always scaled to fill the plot.
+    // Label $0 and the top of the scale. Bars always fill the plot, so
+    // without labels a $1 day and a $500 day look the same.
     var maxLabel = document.createElementNS(ns, "text");
     maxLabel.setAttribute("class", "axis-value-label");
     maxLabel.setAttribute("x", padLeft - 8);
@@ -426,8 +410,7 @@
     baseline.setAttribute("y2", padTop + plotH);
     svg.appendChild(baseline);
 
-    // Sparser labels as the bucket count grows, so a 30-day view doesn't
-    // print 30 overlapping date labels.
+    // Fewer labels as buckets grow, so 30 dates don't overlap.
     var labelEvery = n > 20 ? Math.ceil(n / 8) : 4;
 
     rows.forEach(function (r, i) {
@@ -437,11 +420,9 @@
       var y = padTop + plotH - h;
       var rect = null;
 
-      // Buckets with no spend draw no bar at all, rather than a 2px
-      // rounded pill sitting on the baseline — across a day's worth of
-      // hourly buckets, those pills read as visual noise/clutter, not
-      // "zero." The hit-target below still covers the space so hovering
-      // an empty hour shows "$0.00 · 0 req" in the tooltip.
+      // No bar for a bucket with no spend: a row of tiny pills reads as
+      // noise. The hit target below still covers it, so hovering shows
+      // "$0.00 · 0 req".
       if (hasSpend) {
         rect = document.createElementNS(ns, "rect");
         rect.setAttribute("class", "bar");
@@ -515,8 +496,8 @@
     document.getElementById("tile-cache").textContent = fmtPct(today.cache_hit_rate);
     document.getElementById("tile-users").textContent = fmtInt(today.active_users);
 
-    // A low cache hit rate is wasted spend, worth flagging at a glance.
-    // No signal yet on a day with zero requests to judge against.
+    // Color the cache tile, since a low hit rate is wasted spend. No color
+    // when there are no requests to judge.
     var cacheTile = document.getElementById("tile-cache-wrap");
     if (today.requests === 0) {
       cacheTile.removeAttribute("data-level");
@@ -602,10 +583,8 @@
     if (reset) requestsOffset = 0;
 
     var params = new URLSearchParams();
-    // A custom report window (both dates set) takes over from the
-    // Today/7d/30d preset entirely — they're mutually exclusive ways of
-    // specifying the same thing, and clicking a preset already clears
-    // the custom dates (see clearReport()).
+    // A custom report window replaces the Today/7d/30d preset. Clicking a
+    // preset clears the custom dates (see clearReport).
     if (state.reportFrom && state.reportTo) {
       params.set("from", state.reportFrom);
       params.set("to", state.reportTo);
@@ -700,7 +679,7 @@
     });
   }
 
-  // ---------- Custom report: arbitrary date range, summary + CSV export ----------
+  // ---------- Custom report: any date range, summary and CSV export ----------
 
   function initReport() {
     document.getElementById("report-run-btn").addEventListener("click", runReport);
@@ -762,9 +741,8 @@
         state.reportTo = to;
         syncURL();
 
-        // A custom window replaces the preset range picker — visually
-        // deselect it so it's clear which one is actually driving the
-        // table below.
+        // Deselect the preset buttons, so it's clear the custom dates
+        // drive the table.
         document.querySelectorAll("#range-picker button").forEach(function (b) {
           b.classList.remove("active");
         });
@@ -792,7 +770,7 @@
     document.getElementById("report-csv-btn").disabled = true;
   }
 
-  // ---------- Live connection (overview only) ----------
+  // ---------- Live connection (SSE, drives the overview) ----------
 
   function setLive(on) {
     document.getElementById("live-dot").classList.toggle("off", !on);
@@ -862,30 +840,25 @@
 
         document.getElementById("logout-btn").addEventListener("click", doLogout);
 
-        // Same action, also reachable straight from the sidebar — no
-        // login is configured in single-tenant mode, so this stays
-        // hidden (matching the header account block) rather than
-        // offering a logout with nothing to log out of.
+        // The sidebar logout button. Like the account block, it stays
+        // hidden when no login is configured.
         var sidebarLogout = document.getElementById("sidebar-logout-btn");
         sidebarLogout.hidden = false;
         sidebarLogout.addEventListener("click", doLogout);
       })
       .catch(function () {
-        /* no dashboard login configured, or not reachable — leave the account block hidden */
+        /* no login configured, or unreachable: leave the account block hidden */
       });
   }
 
-  // ---------- Settings: the knobs that are safe to change from a browser ----------
-  // Deliberately a small surface. Provider keys, base URLs, virtual keys,
-  // and the session secret are never sent to this page and can't be set
-  // from it — the server enforces that, this UI just doesn't offer it.
+  // ---------- Settings: cache, budgets and fallbacks ----------
+  // Provider keys, base URLs and the session secret are never sent to
+  // this page. The server enforces that, not this code.
 
-  // Local working copy. The form edits this; nothing reaches the server
-  // until Save, so Discard is just "throw it away and refetch".
+  // The form edits this copy. Nothing reaches the server until Save.
   var settingsDraft = null;
-  // The last state the server confirmed. Kept alongside the draft so the
-  // confirmation dialog can show a real before/after instead of a vague
-  // "are you sure", and so "Discard" has something to fall back to.
+  // The last state the server confirmed, for the before/after list in the
+  // confirm dialog.
   var settingsSaved = null;
 
   function loadSettings() {
@@ -1008,8 +981,7 @@
       }
       settingsDraft.users = settingsDraft.users || {};
       if (id in settingsDraft.users) {
-        // Silently overwriting would look like the add worked while
-        // quietly changing an existing user's limit.
+        // Don't quietly overwrite an existing user's limit.
         setSettingsStatus("\"" + id + "\" already has a budget — edit it in the table above.", true);
         return;
       }
@@ -1028,8 +1000,7 @@
       }
       settingsDraft.fallback = settingsDraft.fallback || [];
       if (settingsDraft.fallback.indexOf(model) !== -1) {
-        // A repeated entry just retries the same model twice; harmless
-        // but never intended.
+        // A repeat would just retry the same model twice.
         setSettingsStatus("\"" + model + "\" is already in the fallback list.", true);
         return;
       }
@@ -1045,9 +1016,8 @@
       if (!settingsDraft) return;
       settingsDraft.cache_enabled = document.getElementById("set-cache-enabled").checked;
 
-      // An empty or non-numeric field parses to NaN, which JSON.stringify
-      // writes as null — the server would reject it, but with a message
-      // about a missing field rather than the actual mistake. Catch it here.
+      // An empty field becomes NaN, sent as null, and the server's error
+      // would not say what is wrong. Catch it here.
       var ttl = parseInt(document.getElementById("set-cache-ttl").value, 10);
       if (isNaN(ttl)) {
         setSettingsStatus("Cache TTL must be a number of seconds.", true);
@@ -1059,9 +1029,8 @@
     });
   }
 
-  // Lists what's actually changing rather than asking to confirm nothing
-  // in particular — "are you sure" with no subject trains people to click
-  // through it.
+  // Lists exactly what will change. A bare "are you sure" teaches people
+  // to click through.
   function confirmChanges(onConfirm) {
     var diff = describeChanges();
     if (diff.length === 0) {
@@ -1102,8 +1071,7 @@
     yes.focus();
   }
 
-  // Compares the draft against what the server last gave us, so the
-  // dialog can name each change instead of showing a generic warning.
+  // One line per difference between the draft and the last saved state.
   function describeChanges() {
     if (!settingsSaved || !settingsDraft) return [];
     var out = [];
@@ -1149,17 +1117,13 @@
       body: JSON.stringify(settingsDraft),
     })
       .then(function (r) {
-        // A session that expired while the form was open comes back as
-        // 401 with no useful body; "HTTP 401" tells the reader nothing
-        // about what to do next.
+        // Say what to do about an expired session, not just "HTTP 401".
         if (r.status === 401) {
           throw new Error("Your session expired. Reload the page and log in again.");
         }
         return r.json().then(function (body) {
           if (!r.ok) {
-            // The server validates before applying anything, so a
-            // rejection means nothing changed — surface its reason
-            // rather than a generic failure.
+            // A rejection means nothing changed. Show the server's reason.
             throw new Error((body.error && body.error.message) || "HTTP " + r.status);
           }
           return body;
@@ -1167,16 +1131,14 @@
       })
       .then(function (applied) {
         var issued = applied.issued_keys;
-        // Re-baseline both copies from what the server actually applied,
-        // so the next confirmation diffs against reality rather than
-        // against what we hoped we sent.
+        // Reset both copies to what the server applied, so the next diff
+        // compares against what is really live.
         settingsDraft = applied;
         settingsSaved = JSON.parse(JSON.stringify(applied));
         renderSettings();
 
         if (issued && Object.keys(issued).length) {
-          // Virtual keys are shown once here and never sent back by the
-          // server again, same as fitguard init on the terminal.
+          // New keys are shown once. The server never sends them again.
           var lines = Object.keys(issued).map(function (id) {
             return id + ": " + issued[id];
           });
@@ -1193,14 +1155,13 @@
       });
   }
 
-  // Reported by switchView and the tab-close handler. Compares against
-  // the last server-confirmed state rather than tracking a dirty flag on
-  // every keystroke, so reverting an edit by hand correctly counts as
-  // "no changes".
+  // Used by switchView and the tab-close handler. It compares against the
+  // saved state instead of a dirty flag, so undoing an edit by hand counts
+  // as no change.
   function hasUnsavedSettings() {
     if (!settingsDraft || !settingsSaved) return false;
-    // Read the two live inputs first: they're bound to the DOM, not to
-    // the draft, so an untouched draft can still differ from the form.
+    // The two cache inputs only reach the draft on Save, so read them
+    // from the form.
     var enabledEl = document.getElementById("set-cache-enabled");
     var ttlEl = document.getElementById("set-cache-ttl");
     if (enabledEl && enabledEl.checked !== settingsSaved.cache_enabled) return true;
@@ -1208,7 +1169,7 @@
     return describeChanges().length > 0;
   }
 
-  // Covers closing the tab or hitting reload, which switchView never sees.
+  // Closing the tab or reloading, which switchView never sees.
   window.addEventListener("beforeunload", function (e) {
     if (state.view === "settings" && hasUnsavedSettings()) {
       e.preventDefault();

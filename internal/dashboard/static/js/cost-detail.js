@@ -1,16 +1,13 @@
-// Expandable cost detail. Click (or Enter/Space on) a request row to see
-// what that cost was made of: tokens by kind with the rate each was billed
-// at, cache savings, and any caveats. Loaded before dashboard.js, which
-// calls CostDetail.attach() once per rendered row.
-//
-// Everything shown is built from numbers stored with the request when it
-// happened, never recomputed from today's prices, so an old row keeps
-// explaining the figure it actually billed.
+// Expandable cost detail. Click a request row, or press Enter or Space on
+// it, to see what the cost was made of: tokens by kind with their rates,
+// cache savings and caveats. Loaded before dashboard.js, which calls
+// CostDetail.attach() for each row. Numbers come from what was stored
+// with the request, not today's prices.
 (function () {
   "use strict";
 
   // Open rows, by request id. The overview table is rebuilt on every live
-  // update (every few seconds), so open state can't live in the DOM.
+  // update, so open state can't live in the DOM.
   var open = new Set();
 
   function money(v) {
@@ -193,9 +190,8 @@
         toggle();
       }
     });
-    // The row is being re-created by a refresh; reopen it if it was open.
-    // Called before the row is in the DOM, so the detail row is inserted
-    // by the caller's append order: see afterInsert.
+    // A refresh re-creates rows. Remember whether this one was open; the
+    // row isn't in the table yet, so afterInsert reopens it.
     tr._wantOpen = open.has(r.id);
     tr._row = r;
     tr._cols = cols;

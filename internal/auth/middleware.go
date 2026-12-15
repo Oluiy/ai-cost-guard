@@ -1,3 +1,8 @@
+// The dashboard session cookie: setting, clearing and checking it. The
+// cookie is HttpOnly, SameSite=Lax and limited to /dashboard. Lax keeps it
+// off POST and PUT requests started by other sites, which is the CSRF
+// protection for dashboard writes.
+
 package auth
 
 import (
@@ -10,11 +15,10 @@ import (
 const CookieName = "fitguard_session"
 
 // secureCookies reports whether the session cookie should carry Secure.
-// c.Protocol() reflects X-Forwarded-Proto behind a trusted proxy, so a
-// TLS-terminating proxy still yields "https" even though fitguard itself
-// speaks plain HTTP. Without EnableTrustedProxyCheck, any caller can
-// claim https for itself — harmless here, since that only makes its own
-// cookie more restrictive.
+// c.Protocol() follows X-Forwarded-Proto, so behind a TLS-terminating
+// proxy it says "https" although FitGuard itself speaks plain HTTP. With
+// no trusted proxies set, any caller can claim https. That is harmless: it
+// only makes the caller's own cookie stricter.
 func secureCookies(c *fiber.Ctx) bool {
 	return c.Protocol() == "https"
 }
@@ -33,9 +37,9 @@ func SetSessionCookie(c *fiber.Ctx, secret, username string, ttl time.Duration) 
 	})
 }
 
-// ClearSessionCookie logs the caller out. The attributes have to match
-// the ones used when setting it, or the browser treats this as a
-// different cookie and the original survives the logout.
+// ClearSessionCookie logs the caller out. The attributes must match
+// SetSessionCookie's, or the browser sees a different cookie and the
+// session survives the logout.
 func ClearSessionCookie(c *fiber.Ctx) {
 	c.Cookie(&fiber.Cookie{
 		Name:     CookieName,
@@ -48,13 +52,16 @@ func ClearSessionCookie(c *fiber.Ctx) {
 	})
 }
 
-// Authenticated reports whether the request carries a valid, unexpired session cookie for one of validUsernames.
+// Authenticated reports whether the request carries a valid, unexpired
+// session cookie for one of validUsernames. Checking the name means a
+// deleted account's sessions stop working even with the same secret.
 func Authenticated(c *fiber.Ctx, secret string, validUsernames map[string]bool) bool {
 	username, ok := VerifySessionToken(secret, c.Cookies(CookieName))
 	return ok && validUsernames[username]
 }
 
-// RequireJSON is for JSON/SSE data routes: an unauthenticated request gets a plain 401.
+// RequireJSON guards JSON and SSE data routes: an unauthenticated request
+// gets a JSON 401 rather than a redirect to the login page.
 func RequireJSON(secret string, validUsernames map[string]bool) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if !Authenticated(c, secret, validUsernames) {

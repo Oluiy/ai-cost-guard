@@ -1,3 +1,6 @@
+// Dashboard login, logout and "who am I". Sessions are signed cookies
+// from internal/auth; accounts come from the live dashboard settings.
+
 package dashboard
 
 import (
@@ -13,8 +16,8 @@ type loginRequest struct {
 	Password string `json:"password"`
 }
 
-// Login verifies credentials against the configured dashboard account(s)
-// and, on success, issues a session cookie.
+// Login checks a username and password against the dashboard accounts and
+// sets a session cookie on success.
 func (h *Handler) Login(c *fiber.Ctx) error {
 	var req loginRequest
 	if err := c.BodyParser(&req); err != nil {
@@ -23,9 +26,8 @@ func (h *Handler) Login(c *fiber.Ctx) error {
 		})
 	}
 
-	// Look up the username, then always run one password comparison, so
-	// an unknown username isn't distinguishable from a wrong password by
-	// response time.
+	// Always run one password comparison, even for an unknown username,
+	// so response time doesn't reveal which usernames exist.
 	var (
 		hash     string
 		username string
@@ -54,8 +56,8 @@ func (h *Handler) Logout(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
-// Whoami tells the dashboard UI who's logged in, or that no login is
-// configured at all.
+// Whoami tells the dashboard who is logged in, or that no login is
+// configured.
 func (h *Handler) Whoami(c *fiber.Ctx) error {
 	if !h.requiresLogin() {
 		return c.JSON(fiber.Map{"auth_enabled": false})

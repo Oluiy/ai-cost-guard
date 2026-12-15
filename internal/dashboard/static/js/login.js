@@ -1,5 +1,6 @@
-// FitGuard dashboard login screen. No framework, no build step, same
-// conventions as dashboard.js.
+// FitGuard dashboard login page. Posts the form as JSON to
+// /dashboard/login and goes to /dashboard on success. Plain script, no
+// framework or build step, like dashboard.js.
 (function () {
   "use strict";
 
@@ -42,9 +43,8 @@
     errorEl.classList.toggle("visible", !!msg);
   }
 
-  // Mirrors dashboard.js's initTheme exactly (toggle-only, no
-  // persistence) — this page and the dashboard should behave the same
-  // way, and the dashboard doesn't persist the choice either.
+  // Same as dashboard.js's initTheme: cycles dark, light, system, and is
+  // not saved. Keep the two in step.
   function initTheme() {
     var btn = document.getElementById("theme-toggle");
     btn.addEventListener("click", function () {

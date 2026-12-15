@@ -112,9 +112,8 @@ func TestSessionToken_MalformedInputRejected(t *testing.T) {
 	}
 }
 
-// Usernames containing a dot used to produce a token that signed fine but
-// never verified, because the payload was split at the first dot rather
-// than the last, leaving "lovelace.<expiry>" to be parsed as an expiry.
+// A username with a dot must verify: the payload is split at the last dot,
+// so "ada.lovelace.<expiry>" keeps the whole name.
 func TestSessionToken_UsernameContainingDotsRoundTrips(t *testing.T) {
 	secret := "test-secret"
 	for _, name := range []string{"ada.lovelace", "a.b.c.d", "first.last@example.com"} {

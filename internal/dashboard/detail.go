@@ -1,3 +1,6 @@
+// Per-request cost detail, shown when a row is expanded in the dashboard
+// (static/js/cost-detail.js renders it).
+
 package dashboard
 
 import (
@@ -5,14 +8,10 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
-// costDetail is what the dashboard needs to explain a single cost when its
-// row is expanded. It is embedded in both row types that carry a cost (the
-// overview's top requests and the full request log), so the two can't
-// drift apart; encoding/json flattens it into the parent object.
-//
-// The component costs are the ones priced when the request happened, not
-// recomputed from today's price table, so an old row keeps explaining the
-// number it actually billed.
+// costDetail is embedded in both row types that show a cost, so they
+// can't drift apart; encoding/json flattens it into the row. The parts
+// are the ones priced when the request ran, not today's prices, so an old
+// row still explains what it billed.
 type costDetail struct {
 	ID                int64   `json:"id"` // lets the UI keep a row expanded across live refreshes
 	Provider          string  `json:"provider"`

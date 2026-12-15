@@ -1,3 +1,8 @@
+// The Requests view's paginated log (/dashboard/api/requests) and the
+// date-range report with CSV export (/dashboard/api/report). Both use the
+// filters in logging.requestFilterWhere. The CSV row cap is
+// reportMaxRows.
+
 package dashboard
 
 import (
@@ -45,10 +50,9 @@ const (
 	requestsMaxLimit     = 100
 )
 
-// Requests serves a paginated, filterable page of the full request log,
-// newest first. Filters: ?range=, ?user=, ?model=, ?provider=,
-// ?status=success|error, ?limit=/?offset=. ?from=&to= (YYYY-MM-DD)
-// override ?range= with an explicit date range.
+// Requests serves one page of the request log, newest first. Filters:
+// ?range=, ?user=, ?model=, ?provider=, ?status=success|error, ?sort=,
+// ?limit=, ?offset=. ?from=&to= (YYYY-MM-DD, UTC) replace ?range=.
 func (h *Handler) Requests(c *fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(c.Context(), snapshotQueryTimeout)
 	defer cancel()
@@ -114,10 +118,9 @@ func (h *Handler) Requests(c *fiber.Ctx) error {
 	})
 }
 
-// csvSafe defuses formula/CSV injection (CWE-1236): a cell starting with
-// =, +, -, or @ opens as a formula in Excel/Sheets. `model` is
-// attacker-controlled, so it's logged and exported verbatim otherwise.
-// Prefixing with a quote forces plain-text interpretation.
+// csvSafe stops CSV formula injection (CWE-1236). A cell starting with =,
+// +, - or @ runs as a formula in Excel or Sheets, and any API caller
+// chooses the model name. A leading quote makes it plain text.
 func csvSafe(s string) string {
 	if s != "" && strings.ContainsAny(s[:1], "=+-@") {
 		return "'" + s
@@ -125,8 +128,8 @@ func csvSafe(s string) string {
 	return s
 }
 
-// reportMaxRows caps how many rows a CSV export includes. Hitting it is a
-// sign to narrow the filters, not a reason to build streamed pagination.
+// reportMaxRows caps the rows in a CSV export. Rows past it are dropped
+// without notice; narrow the filters instead.
 const reportMaxRows = 10000
 
 type reportSummary struct {
@@ -138,9 +141,9 @@ type reportSummary struct {
 	CacheHitRate float64 `json:"cache_hit_rate"`
 }
 
-// Report generates a summary, and with ?format=csv a downloadable export,
-// for an explicit ?from=&to= date range (YYYY-MM-DD, inclusive), scoped
-// by the same filters as Requests (including ?provider=).
+// Report returns totals for ?from=&to= (YYYY-MM-DD, both days included),
+// or a CSV download with ?format=csv. It takes the same filters as
+// Requests.
 func (h *Handler) Report(c *fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(c.Context(), snapshotQueryTimeout)
 	defer cancel()

@@ -9,11 +9,9 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
-// csvSafe defuses CSV/formula injection (CWE-1236) in the report export —
-// `model` in particular is fully attacker-controlled (any
-// /v1/chat/completions caller sets it), so this is a real, not
-// hypothetical, injection vector into whatever spreadsheet tool an admin
-// opens the exported report with.
+// csvSafe stops formula injection (CWE-1236) in the CSV export. Any API
+// caller chooses the model name, so this is a real attack path into the
+// admin's spreadsheet.
 func TestCSVSafe_PrefixesFormulaTriggerCharacters(t *testing.T) {
 	for _, in := range []string{
 		"=cmd|' /C calc'!A0",
@@ -52,11 +50,8 @@ func newTestHandler(t *testing.T) *Handler {
 	return &Handler{Store: store}
 }
 
-// TestModelsForProvider is the fix for filtering cost by provider: since
-// requests carry only a model name, not a provider column, this is the
-// resolution step — every logged model that actually routes to the
-// requested provider (see cost.ProviderFor), used as the "model IN (...)"
-// set passed into the logging queries.
+// TestModelsForProvider checks that a provider resolves to exactly the
+// logged models that route to it (cost.ProviderFor).
 func TestModelsForProvider(t *testing.T) {
 	h := newTestHandler(t)
 	ctx := context.Background()

@@ -1,3 +1,8 @@
+// The overview data: one snapshot of tiles, per-user spend, top requests
+// and the spend chart, served as JSON (/dashboard/api/data) and pushed
+// over SSE every 3 seconds (/dashboard/events). All days are UTC, the
+// same days budgets use.
+
 package dashboard
 
 import (
@@ -15,7 +20,7 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
-// snapshot is the JSON shape served by both /dashboard/api/data and the SSE feed.
+// snapshot is the JSON sent by both /dashboard/api/data and the SSE feed.
 type snapshot struct {
 	GeneratedAt  string          `json:"generated_at"`
 	Range        string          `json:"range"`
@@ -62,9 +67,9 @@ type timeseriesRow struct {
 	Requests int64   `json:"requests"`
 }
 
-// rangeWindow resolves a `range` query value into a lookback window and
-// chart bucket size. Anything longer than a day buckets by day instead of
-// hour. Unrecognized values fall back to "today".
+// rangeWindow turns ?range= into a start time and chart bucket size.
+// "today" starts at UTC midnight and uses hours; 7d and 30d count back
+// from now and use days. Anything else means "today".
 func rangeWindow(rng string) (since time.Time, granularity logging.Granularity, normalized string) {
 	now := time.Now().UTC()
 	switch rng {
@@ -80,10 +85,9 @@ func rangeWindow(rng string) (since time.Time, granularity logging.Granularity, 
 
 const dateOnlyLayout = "2006-01-02"
 
-// customDateRange parses ?from=&to= (YYYY-MM-DD) into an inclusive
-// [since, until] window: until is the last instant of `to`, not its
-// midnight, so the end date isn't silently excluded. ok is false on a
-// missing/malformed date or from > to.
+// customDateRange parses ?from=&to= (YYYY-MM-DD, UTC). until is the last
+// millisecond of `to`, not its midnight, so the end day is included. ok
+// is false for a missing or bad date, or from after to.
 func customDateRange(fromStr, toStr string) (since, until time.Time, ok bool) {
 	from, err1 := time.ParseInLocation(dateOnlyLayout, fromStr, time.UTC)
 	to, err2 := time.ParseInLocation(dateOnlyLayout, toStr, time.UTC)
@@ -93,13 +97,10 @@ func customDateRange(fromStr, toStr string) (since, until time.Time, ok bool) {
 	return from, to.Add(24*time.Hour - time.Millisecond), true
 }
 
-// modelsForProvider resolves a provider name (e.g. "anthropic") to the
-// set of logged model names that route to it. Requests aren't tagged
-// with a provider column (see requestFilterWhere's doc comment in
-// internal/logging) — this is how a "provider" filter gets expressed at
-// the query layer: as the set of model names it actually resolves to,
-// over a fixed 30-day lookback independent of whatever range is
-// currently selected (same reasoning as allUsers below).
+// modelsForProvider turns a provider name, such as "anthropic", into the
+// logged model names that route to it, since rows have no provider
+// column. It only looks at the last 30 days. When nothing matches it
+// returns an empty list, which the queries treat as no filter at all.
 func (h *Handler) modelsForProvider(ctx context.Context, provider string) ([]string, error) {
 	if provider == "" {
 		return nil, nil
@@ -117,9 +118,8 @@ func (h *Handler) modelsForProvider(ctx context.Context, provider string) ([]str
 	return matched, nil
 }
 
-// distinctProviders is every provider actually represented in the
-// logged requests, for the filter dropdown — same "fixed window,
-// unfiltered" principle as allUsers/allModels.
+// distinctProviders lists the providers seen in the last 30 days, for the
+// filter dropdown.
 func (h *Handler) distinctProviders(ctx context.Context) ([]string, error) {
 	allModels, err := h.Store.DistinctModels(ctx, time.Now().UTC().Add(-30*24*time.Hour))
 	if err != nil {
@@ -160,8 +160,8 @@ func (h *Handler) buildSnapshot(ctx context.Context, rng, userFilter, providerFi
 	if err != nil {
 		return snapshot{}, err
 	}
-	// Drawn from a fixed window, unfiltered, so switching range/user
-	// never makes an option vanish from its own dropdown.
+	// A fixed, unfiltered window, so picking a range or user never removes
+	// an option from its own dropdown.
 	allUsers, err := h.Store.DistinctUsers(ctx, now.Add(-30*24*time.Hour))
 	if err != nil {
 		return snapshot{}, err
@@ -215,8 +215,8 @@ func (h *Handler) buildSnapshot(ctx context.Context, rng, userFilter, providerFi
 	}, nil
 }
 
-// Data serves a single JSON snapshot. Accepts ?range=today|7d|30d,
-// ?user=<id>, and ?provider=<name> to scope it, all optional.
+// Data serves one snapshot. Optional filters: ?range=today|7d|30d,
+// ?user=<id>, ?provider=<name>.
 func (h *Handler) Data(c *fiber.Ctx) error {
 	ctx, cancel := context.WithTimeout(c.Context(), snapshotQueryTimeout)
 	defer cancel()
@@ -227,9 +227,9 @@ func (h *Handler) Data(c *fiber.Ctx) error {
 	return c.JSON(snap)
 }
 
-// Events streams the same snapshot as Server-Sent Events every few
-// seconds. The range/user/provider filter is fixed at connect time;
-// changing it means reconnecting.
+// Events sends the same snapshot as Server-Sent Events every 3 seconds.
+// Filters are fixed at connect time, so the page reconnects to change
+// them. The loop ends only when a write to the client fails.
 func (h *Handler) Events(c *fiber.Ctx) error {
 	rng := c.Query("range")
 	userFilter := c.Query("user")

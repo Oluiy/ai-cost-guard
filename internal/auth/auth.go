@@ -1,5 +1,9 @@
-// Package auth handles authentication: password hashing and
-// signed-cookie sessions.
+// Package auth handles the dashboard login: bcrypt password hashing and
+// HMAC-signed session tokens. The cookie that carries a token is in
+// middleware.go.
+//
+// A token is base64("<username>.<expiry>") + "." + signature. It can't be
+// revoked alone: changing the session secret signs everyone out.
 package auth
 
 import (
@@ -29,11 +33,10 @@ func VerifyPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
-// decoyHash is a real bcrypt hash of a random string nobody holds, used
-// to keep a login for a nonexistent username as slow as a real one —
-// without it, a missing user returns in microseconds while a real
-// mismatch takes bcrypt's ~100ms, letting an attacker enumerate valid
-// usernames by timing.
+// decoyHash is a real bcrypt hash of a random string nobody holds. Checking
+// against it makes a login for an unknown username as slow as a wrong
+// password, so timing can't reveal which usernames exist. Its cost (10)
+// must match bcrypt.DefaultCost.
 const decoyHash = "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy"
 
 // VerifyPasswordConstantTime checks password against hash, taking the
@@ -86,8 +89,9 @@ func signPayload(secret, payload string) string {
 	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
-// VerifySessionToken verifies token against secret and returns the
-// username if the signature is valid and unexpired.
+// VerifySessionToken returns the token's username if the signature is
+// valid for secret and the token hasn't expired. The signature is checked
+// before the payload is parsed.
 func VerifySessionToken(secret, token string) (username string, ok bool) {
 	payloadB64, sig, found := strings.Cut(token, ".")
 	if !found {

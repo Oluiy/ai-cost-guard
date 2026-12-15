@@ -8,13 +8,13 @@ touch config on every request.
 ## Package layout
 
 ```
-cmd/fitguard/       CLI entrypoint (cobra: init, run, reset-dashboard-password)
-internal/config/    YAML config loading + validation + live-editable settings
+cmd/fitguard/       CLI entrypoint (cobra: init, run, add-provider, reset-dashboard-password, migrate, import-history)
+internal/config/    config loading (YAML file or environment variables) + validation + live-editable settings
 internal/proxy/     /v1/chat/completions handler, provider routing/translation, fallback
 internal/cache/     in-memory + Redis response cache
 internal/budget/    per-user daily spend enforcement
 internal/cost/      model price table + cost calculation
-internal/logging/   SQLite request/cost log
+internal/logging/   request/cost log, stored settings and batches (SQLite or Postgres) + schema migrations
 internal/auth/      password hashing + signed-cookie dashboard sessions
 internal/dashboard/ embedded live cost dashboard (HTML + SSE + settings API)
 internal/cli/       interactive init + run commands
@@ -27,13 +27,16 @@ internal/cli/       interactive init + run commands
 while running) are two different types on purpose, not an accident of
 naming.
 
-- `Cfg *config.Config` — read directly. Nothing mutates it after startup:
-  provider credentials, virtual keys, the session secret, the port.
+- `Cfg *config.Config` — read directly only for what never changes after
+  startup: provider credentials, the port, storage, trusted proxies.
 - `Settings *config.Settings` — **never** read the underlying `Config`
-  fields directly for these. Go through the accessor methods
-  (`CacheEnabled()`, `CacheTTLSeconds()`, `Fallback()`, `Budget(userID)`).
-  These are the four things `PUT /dashboard/api/settings` can change while
-  request goroutines are reading them concurrently; reading the raw struct
+  fields directly for anything that can change while running. Go through
+  the accessor methods (`CacheEnabled()`, `CacheTTLSeconds()`,
+  `Fallback()`, `Budget(userID)`, `UserForKey()`, `HasKeys()`,
+  `Dashboard()`). Budgets, keys, the dashboard logins and the session
+  secret are changed by `PUT /dashboard/api/settings`, by
+  `reset-dashboard-password`, and by the 30-second reload from the
+  database, while request goroutines read them; reading the raw struct
   field instead of the accessor is a data race, and `go test -race` will
   say so.
 

@@ -66,6 +66,7 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
@@ -75,8 +76,10 @@
 
     <h2 id="how-it-works">How this works</h2>
     <p>
-      FitGuard exposes one endpoint, shaped like OpenAI's chat completions API: <code class="inline">POST /v1/chat/completions</code>.
-      It reads the <code class="inline">model</code> field, works out which upstream provider that model belongs to, translates
+      FitGuard speaks OpenAI's API. The main endpoint is <code class="inline">POST /v1/chat/completions</code>; it also serves
+      <code class="inline">/v1/embeddings</code>, <code class="inline">/v1/responses</code>, <code class="inline">/v1/files</code> and
+      <code class="inline">/v1/batches</code>, <code class="inline">/v1/images/generations</code>, <code class="inline">/v1/audio/speech</code>,
+      <code class="inline">/v1/audio/transcriptions</code> and <code class="inline">/v1/models</code>. For chat, it reads the <code class="inline">model</code> field, works out which upstream provider that model belongs to, translates
       the request into that provider's native format if needed, and translates the response back. Your client only ever speaks
       the OpenAI shape. It never sees Anthropic's or Gemini's actual request format, and it never sees your real provider keys.
     </p>

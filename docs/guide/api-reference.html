@@ -66,6 +66,7 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
@@ -102,7 +103,7 @@
       <tbody>
         <tr><td><code class="inline">model</code></td><td>Yes</td><td>Determines which provider serves the request. See <a href="./how-it-works.html#routing">model routing</a></td></tr>
         <tr><td><code class="inline">messages</code></td><td>Yes</td><td>Standard OpenAI message array. Used to size the budget estimate</td></tr>
-        <tr><td><code class="inline">max_tokens</code></td><td>No</td><td>Drives the worst-case budget reservation. Unset means a 4096-token ceiling is assumed</td></tr>
+        <tr><td><code class="inline">max_tokens</code></td><td>No</td><td>The most output tokens the reply may use. FitGuard sets aside the cost of that many tokens from the budget before the call, and refunds the difference after. <code class="inline">max_completion_tokens</code> (OpenAI's newer name) works too. If neither is set, FitGuard assumes 16,384 tokens, or 1,024 for Claude models (the limit FitGuard sends to Anthropic)</td></tr>
         <tr><td><code class="inline">stream</code></td><td>No</td><td><code class="inline">true</code> returns SSE. Fully supported, including cache and fallback</td></tr>
         <tr><td><code class="inline">tools</code>, <code class="inline">tool_choice</code></td><td>No</td><td>Translated per provider</td></tr>
         <tr><td>Everything else</td><td>&mdash;</td><td>Passed through to the provider untouched</td></tr>
@@ -252,7 +253,7 @@ let resp = client.post("http://localhost:8787/v1/chat/completions")
     <p>All errors are OpenAI-shaped, so existing SDK error handling works unmodified:</p>
     <pre>{
   "error": {
-    "message": "daily budget of $5.00 exceeded or would be exceeded by this request",
+    "message": "daily budget of $5.00 exceeded or would be exceeded by this request (spent $4.87 today). FitGuard holds back the most this request could cost; setting a lower max_tokens may let it through",
     "type": "budget_exceeded"
   }
 }</pre>
@@ -260,6 +261,7 @@ let resp = client.post("http://localhost:8787/v1/chat/completions")
       <thead><tr><th>Status</th><th><code class="inline">type</code></th><th>Cause</th></tr></thead>
       <tbody>
         <tr><td><code class="inline">400</code></td><td><code class="inline">invalid_request_error</code></td><td>Malformed JSON, or <code class="inline">model</code> is missing</td></tr>
+        <tr><td>Provider's <code class="inline">4xx</code></td><td><code class="inline">invalid_request_error</code></td><td>The provider said the request itself is invalid, for example a bad parameter (400), an unknown model (404) or a body that is too large (413). You get the provider's status code and its message. Fallback models are not tried, because they would reject the same request. This does not apply to 401, 403, 408 or 429 from a provider: those are not caused by your request, so FitGuard tries the fallback models and returns <code class="inline">502</code> if they all fail</td></tr>
         <tr><td><code class="inline">401</code></td><td><code class="inline">invalid_api_key</code></td><td>Missing or unrecognized bearer token. Multi-tenant mode only</td></tr>
         <tr><td><code class="inline">429</code></td><td><code class="inline">budget_exceeded</code></td><td>This request's worst-case cost would exceed the user's remaining daily budget. Nothing was sent upstream</td></tr>
         <tr><td><code class="inline">502</code></td><td><code class="inline">upstream_error</code></td><td>The primary model and every configured fallback failed</td></tr>

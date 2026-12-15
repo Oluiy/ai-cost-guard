@@ -76,6 +76,7 @@
         <div class="group">
           <div class="group-label">Support</div>
           <a href="./troubleshooting.html">Troubleshooting</a>
+          <a href="./changelog.html">Changelog</a>
         </div>
       </aside>
       <article class="guide-content">
@@ -112,7 +113,9 @@
             where</a> if you haven't yet. Reference secrets as
             <code class="inline">${OPENAI_API_KEY}</code> inside it, then add
             those secrets separately as their own env vars in the platform
-            settings.
+            settings. Include <code class="inline">storage: {state: database}</code>
+            (or the Postgres backend): an environment variable can't be written
+            back, so without it every dashboard change is lost on restart.
           </li>
           <li>
             Set <code class="inline">port: ${PORT}</code> in the YAML and
@@ -121,6 +124,40 @@
           </li>
           <li>Use one instance first. Add Redis before adding replicas.</li>
         </ol>
+        <h2 id="env-only">Configure with environment variables only</h2>
+        <p>
+          The simplest option on any platform: skip the YAML. When there is no config file, FitGuard reads its
+          configuration from the environment. It needs three things: a provider key, a FitGuard key with a daily
+          budget, and a dashboard login. Without the last two it refuses to start, because anyone who could reach
+          the server could otherwise use your provider key with no limit, or open the dashboard and issue themselves
+          a key. Everything else is optional. Settings are kept in the database.
+        </p>
+        <p>
+          <strong>The dashboard keeps working.</strong> A variable is the starting value, not a lock. Change the
+          cache TTL, a budget or the fallback list in the dashboard and it stays changed across restarts and
+          redeploys. A variable only takes over again when you change the variable itself: FitGuard remembers the
+          value it last applied from each one, and applies a new value once on the next start. After that the
+          dashboard can change it again. The same goes for <code class="inline">fitguard reset-dashboard-password</code>
+          versus <code class="inline">FITGUARD_ADMIN_PASSWORD</code>. Changing <code class="inline">FITGUARD_KEY</code>
+          replaces the old key, which stops working.
+        </p>
+        <table>
+          <thead><tr><th>Variable</th><th>What it sets</th></tr></thead>
+          <tbody>
+            <tr><td><code class="inline">OPENAI_API_KEY</code>, <code class="inline">ANTHROPIC_API_KEY</code>, <code class="inline">GEMINI_API_KEY</code>, <code class="inline">GROQ_API_KEY</code>, <code class="inline">TOGETHER_API_KEY</code></td><td>Provider keys. A <code class="inline">FITGUARD_</code> prefix (<code class="inline">FITGUARD_OPENAI_API_KEY</code>) wins, for apps that use the plain name for something else.</td></tr>
+            <tr><td><code class="inline">FITGUARD_OPENAI_BASE_URL</code> (and the same for each provider)</td><td>A different address for that provider.</td></tr>
+            <tr><td><code class="inline">FITGUARD_KEY</code>, <code class="inline">FITGUARD_DAILY_LIMIT_USD</code>, <code class="inline">FITGUARD_KEY_USER</code></td><td>One key for your app, its daily budget (required), and its name (default <code class="inline">app</code>).</td></tr>
+            <tr><td><code class="inline">FITGUARD_KEYS</code></td><td>Several keys: <code class="inline">user:daily_limit_usd:key</code>, comma-separated.</td></tr>
+            <tr><td><code class="inline">FITGUARD_ADMIN_PASSWORD</code>, <code class="inline">FITGUARD_ADMIN_USER</code></td><td>Dashboard login (at least 8 characters; user defaults to <code class="inline">admin</code>).</td></tr>
+            <tr><td><code class="inline">FITGUARD_DATABASE_URL</code></td><td>Postgres for history and settings: give FitGuard its own database, not your app's (your app's migration tool could delete FitGuard's tables). Your app's <code class="inline">DATABASE_URL</code> is never used automatically; to share it on purpose, use the same address here and add <code class="inline">FITGUARD_DATABASE_SCHEMA=fitguard</code> (see <a href="#postgres">Sharing your app's database</a>). Without this, a SQLite file in <code class="inline">FITGUARD_DATA_DIR</code> (default: the working directory), which most platforms wipe on redeploy.</td></tr>
+            <tr><td><code class="inline">FITGUARD_REDIS_URL</code> or <code class="inline">REDIS_URL</code></td><td>Shared cache and budgets across several copies.</td></tr>
+            <tr><td><code class="inline">FITGUARD_PORT</code>, then <code class="inline">PORT</code></td><td>Listening port (default 8787).</td></tr>
+            <tr><td><code class="inline">FITGUARD_FALLBACK</code>, <code class="inline">FITGUARD_CACHE</code> (<code class="inline">on</code>/<code class="inline">off</code>), <code class="inline">FITGUARD_CACHE_TTL_SECONDS</code>, <code class="inline">FITGUARD_TRUSTED_PROXIES</code>, <code class="inline">FITGUARD_SESSION_SECRET</code></td><td>Fallback models, cache, proxies, and a fixed session secret for several copies.</td></tr>
+            <tr><td><code class="inline">FITGUARD_ALLOW_OPEN=true</code></td><td>Start without a FitGuard key or without a dashboard login. Only for a server that nothing outside your private network can reach.</td></tr>
+          </tbody>
+        </table>
+        <p>Running FitGuard inside your app's own container instead of as a second service: see <a href="./deployment-docker.html#alongside">Already have a Dockerfile for your own app?</a></p>
+
         <h2 id="postgres">Postgres instead of a disk</h2>
         <p>
           A platform without a persistent disk (Heroku, Render free, any
@@ -132,6 +169,18 @@
         <pre>storage:
   backend: postgres
   postgres_url: ${DATABASE_URL}</pre>
+        <p>
+          <strong>Sharing your app's database.</strong> A database of FitGuard's own is the safest choice. If you
+          would rather use the one your app already has, point FitGuard at it and give FitGuard its own schema
+          (a separate section of the same database):
+          <code class="inline">postgres_schema: fitguard</code> in the YAML, or
+          <code class="inline">FITGUARD_DATABASE_SCHEMA=fitguard</code> with
+          <code class="inline">FITGUARD_DATABASE_URL</code> set to your app's address. FitGuard creates the schema
+          on first start. Migration tools such as Alembic, Django and Prisma only look at the default schema, so
+          they never see FitGuard's tables and can't write migrations that delete them. Without a schema of its
+          own, FitGuard's tables (all starting with <code class="inline">fitguard_</code>) sit next to your app's,
+          and a migration tool comparing the database with your app's models may try to drop them.
+        </p>
         <p>
           On first boot the settings in your YAML are copied into the database
           once; after that the database wins, so a redeploy from the same YAML
@@ -268,7 +317,7 @@ heroku container:release web -a fitguard-prod</pre
       </article>
       <aside class="guide-toc">
         <div class="label">On this page</div>
-        <a href="#shared">Shared setup</a><a href="#render">Render</a
+        <a href="#shared">Shared setup</a><a href="#env-only">Environment variables only</a><a href="#render">Render</a
         ><a href="#fly">Fly.io</a><a href="#heroku">Heroku</a><a href="#railway">Railway</a>
       </aside>
     </div>

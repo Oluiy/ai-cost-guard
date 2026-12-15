@@ -266,13 +266,31 @@ window.FITGUARD_SEARCH_INDEX = [
     title: "CLI reference",
     section: "Reference",
     url: "guide/commands.html",
-    keywords: "fitguard init add-provider run reset-dashboard-password version config flag command terminal",
+    keywords: "fitguard init add-provider run reset-dashboard-password migrate import-history fitguard.env version config flag command terminal",
   },
   {
     title: "fitguard add-provider",
     section: "Reference · CLI",
     url: "guide/commands.html#add-provider",
     keywords: "add provider groq together gemini fallback unlock new provider without overwrite",
+  },
+  {
+    title: "fitguard migrate",
+    section: "Reference · CLI",
+    url: "guide/commands.html#migrate",
+    keywords: "migrate tables schema print-sql grant dba locked down database user postgres",
+  },
+  {
+    title: "fitguard import-history",
+    section: "Reference · CLI",
+    url: "guide/commands.html#import-history",
+    keywords: "import history sqlite to postgres move copy fitguard.db",
+  },
+  {
+    title: "Storage",
+    section: "Reference · Configuration",
+    url: "guide/configuration.html#storage",
+    keywords: "storage backend sqlite postgres postgres_url postgres_schema state database settings lost restart",
   },
 
   // ---------- Operate ----------
@@ -323,6 +341,30 @@ window.FITGUARD_SEARCH_INDEX = [
     section: "Operate · Deployment",
     url: "guide/deployment-vps.html#verify",
     keywords: "verify checklist healthz dashboard acceptance test production confirm",
+  },
+  {
+    title: "Change things after deployment",
+    section: "Operate · Deployment",
+    url: "guide/deployment-vps.html#changing",
+    keywords: "change provider rotate key edit config env restart systemctl add-provider upgrade database migration vps",
+  },
+  {
+    title: "Configure with environment variables only",
+    section: "Operate · Deployment",
+    url: "guide/deployment-paas.html#env-only",
+    keywords: "env environment variables no config file yaml FITGUARD_KEY FITGUARD_ADMIN_PASSWORD DATABASE_URL render railway heroku sidecar same container",
+  },
+  {
+    title: "Your application's migration tool",
+    section: "Operate · Deployment",
+    url: "guide/deployment-operations.html#app-migrations",
+    keywords: "migrations alembic prisma drizzle schema tables drop drift sqlalchemy fastapi",
+  },
+  {
+    title: "When FitGuard's database user can't create tables",
+    section: "Operate · Deployment",
+    url: "guide/deployment-operations.html#locked-down",
+    keywords: "fitguard migrate print-sql grant dba administrator permissions restricted user ddl schema version",
   },
   {
     title: "Run the published image",
@@ -389,6 +431,12 @@ window.FITGUARD_SEARCH_INDEX = [
     section: "Operate",
     url: "guide/troubleshooting.html",
     keywords: "troubleshoot debug error problem broken fix help",
+  },
+  {
+    title: "Changelog",
+    section: "Operate",
+    url: "guide/changelog.html",
+    keywords: "changelog release version upgrade notes what changed new breaking 0.1.3 0.1.2",
   },
   {
     title: "Startup problems",

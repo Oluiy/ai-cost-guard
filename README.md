@@ -160,7 +160,7 @@ you deploy beyond your own machine (`budget.fail_closed`,
 A multi-arch image (amd64 and arm64) is published to GHCR on every release, built from the same binary as the release archives. Nothing to compile:
 
 ```bash
-docker run -p 8787:8787 -v $(pwd)/config.yaml:/data/config.yaml ghcr.io/oluiy/fitguard
+docker run -p 8787:8787 -v fitguard-data:/data -v $(pwd)/config.yaml:/data/config.yaml ghcr.io/oluiy/fitguard
 ```
 
 Pin a version (`ghcr.io/oluiy/fitguard:0.1.3`) for production. To deploy to Render, Fly.io or Railway from this image, see [Deployment](https://ai-cost-guard-ruddy.vercel.app/guide/deployment-paas.html); the repo includes a `render.yaml` Blueprint and a `fly.toml`. To build from source instead: `docker build -t fitguard .`
@@ -173,7 +173,9 @@ go test ./...
 ```
 
 Package layout and the config concurrency model are in
-[**ARCHITECTURE.md**](./ARCHITECTURE.md).
+[**ARCHITECTURE.md**](./ARCHITECTURE.md). Where to make a change, and the
+words the code uses, are in [**CONTRIBUTING.md**](./CONTRIBUTING.md).
+What changed in each release is in [**CHANGELOG.md**](./CHANGELOG.md).
 
 ## License
 

@@ -41,7 +41,7 @@ wrap it yourself.
   confirmed for streaming: fallback works *before* anything is
   written to the client (see
   [Streaming](https://ai-cost-guard-ruddy.vercel.app/guide/api-reference.html#streaming)).
-- **Full request/cost audit trail** in SQLite: every request's user, model,
+- **Full request/cost audit trail** in SQLite or Postgres: every request's user, model,
   tokens, cost, latency, cache hit, and finish_reason. Prompt and response
   *content* is never written to this log — only the metadata above.
 - **Timing-safe login.** The dashboard's login compares against a decoy
@@ -153,13 +153,15 @@ What limits that:
 
 ### High availability & scale
 
-- **Cost-log analytics don't scale horizontally.** `fitguard.db` is a local
-  SQLite file. Even with `budget.backend: redis` making *enforcement*
-  correct across instances, each instance's `/dashboard` only reflects
-  requests it personally handled. There's no unified fleet-wide view.
+- **A fleet needs Postgres.** With the default SQLite file, each
+  instance's `/dashboard` only reflects requests it handled. With
+  `storage.backend: postgres`, every instance writes to one database and
+  shares one history and one set of settings; add `budget.backend: redis`
+  for budgets that are exact across instances.
 - **No HA story for Redis.** If you run `budget.backend: redis` or
-  `cache.backend: redis` and that Redis becomes unreachable, the affected
-  requests fail rather than degrading gracefully to a fallback mode.
+  `cache.backend: redis` and that Redis becomes unreachable, requests go
+  through unbudgeted (or are all refused with `budget.fail_closed: true`)
+  until it is back.
 - **No load testing has been done.** Correctness has been verified under
   modest concurrency: dozens of concurrent requests in tests and live
   smoke tests. Nothing has been measured at the throughput an enterprise

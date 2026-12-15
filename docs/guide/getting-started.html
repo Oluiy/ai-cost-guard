@@ -66,6 +66,7 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
@@ -286,7 +287,7 @@ print(resp.choices[0].message.content)</pre>
     <p>Go over budget and the request never reaches the provider:</p>
     <pre>HTTP/1.1 429 Too Many Requests
 
-{"error":{"message":"daily budget of $5.00 exceeded or would be exceeded by this request (spent $4.87)","type":"budget_exceeded"}}</pre>
+{"error":{"message":"daily budget of $5.00 exceeded or would be exceeded by this request (spent $4.87 today). FitGuard holds back the most this request could cost; setting a lower max_tokens may let it through","type":"budget_exceeded"}}</pre>
     <p>See the <a href="./configuration.html">configuration reference</a> for adding more users, and the Redis backend if you're running more than one FitGuard instance.</p>
 
     <h2 id="dashboard">The dashboard</h2>

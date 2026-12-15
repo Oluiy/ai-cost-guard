@@ -66,6 +66,7 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
@@ -123,7 +124,7 @@ dashboard:    # written by `fitguard init` / `reset-dashboard-password`
         <tr><td><code class="inline">providers.&lt;name&gt;.base_url</code></td><td>Optional override, for self-hosted or proxied endpoints</td></tr>
       </tbody>
     </table>
-    <p>Recognized names are <code class="inline">openai</code>, <code class="inline">anthropic</code>, <code class="inline">gemini</code>, <code class="inline">groq</code>, and <code class="inline">together</code>. Anything else is still accepted and treated as an OpenAI-compatible endpoint, useful for a self-hosted model server, but routing only auto-detects those four names from the model field.</p>
+    <p>Recognized names are <code class="inline">openai</code>, <code class="inline">anthropic</code>, <code class="inline">gemini</code>, <code class="inline">groq</code>, and <code class="inline">together</code>. Anything else is still accepted and treated as an OpenAI-compatible endpoint, useful for a self-hosted model server, but routing only auto-detects those five names from the model field.</p>
     <p>To add a provider to an existing config without the destructive overwrite flow of <code class="inline">init</code>, use <a href="./commands.html#add-provider"><code class="inline">fitguard add-provider</code></a>.</p>
 
     <h2 id="cache">Cache</h2>
@@ -198,9 +199,38 @@ dashboard:    # written by `fitguard init` / `reset-dashboard-password`
         <tr><td><code class="inline">pricing.&lt;model&gt;.input_per_1k</code> / <code class="inline">output_per_1k</code></td><td>USD per 1,000 tokens. Always required</td></tr>
         <tr><td><code class="inline">pricing.&lt;model&gt;.provider</code></td><td>Only needed when adding a model not already in the built-in table; correcting an existing entry doesn't need it</td></tr>
         <tr><td><code class="inline">pricing.&lt;model&gt;.embedding</code></td><td>Set <code class="inline">true</code> for a new embedding-only model</td></tr>
+        <tr><td><code class="inline">per_image</code>, <code class="inline">per_minute_audio</code>, <code class="inline">per_1k_chars_audio</code></td><td>For image, transcription and speech models. A model with none of these is refused on those endpoints, so it can't run outside the budget</td></tr>
       </tbody>
     </table>
     <p>Applied once at startup, logged as <code class="inline">pricing: N model price override(s) applied from config</code>.</p>
+
+    <h2 id="server">Server</h2>
+    <table>
+      <thead><tr><th>Field</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code class="inline">port</code></td><td>Listening port. Defaults to 8787</td></tr>
+        <tr><td><code class="inline">data_dir</code></td><td>Where the SQLite file <code class="inline">fitguard.db</code> goes. Defaults to the working directory</td></tr>
+        <tr><td><code class="inline">trusted_proxies</code></td><td>Addresses or CIDR ranges of reverse proxies (nginx, Caddy, a load balancer) allowed to set <code class="inline">X-Forwarded-For</code>. Leave empty when nothing sits in front of FitGuard. Set it behind a proxy, or every caller looks like the proxy and shares one login rate limit</td></tr>
+      </tbody>
+    </table>
+
+    <h2 id="storage">Storage</h2>
+    <p>Where the request history and the settings the dashboard can change (keys, budgets, logins, fallback, cache) are kept.</p>
+    <pre><code>storage:
+  backend: postgres                 # or sqlite (default)
+  postgres_url: ${FITGUARD_DATABASE_URL}
+  postgres_schema: fitguard         # optional: share a database with your app
+  state: database                   # always "database" with postgres
+</code></pre>
+    <table>
+      <thead><tr><th>Field</th><th>Notes</th></tr></thead>
+      <tbody>
+        <tr><td><code class="inline">storage.backend</code></td><td><code class="inline">sqlite</code> (a local file, the default) or <code class="inline">postgres</code> (survives redeploys, shared by every copy)</td></tr>
+        <tr><td><code class="inline">storage.postgres_url</code></td><td>Required with <code class="inline">postgres</code>. Reference it as <code class="inline">${VAR}</code> rather than writing the password into the file</td></tr>
+        <tr><td><code class="inline">storage.postgres_schema</code></td><td>Puts FitGuard's tables in their own schema, so your app's migration tool never sees or drops them. See <a href="./deployment-paas.html#postgres">sharing your app's database</a></td></tr>
+        <tr><td><code class="inline">storage.state</code></td><td><code class="inline">config</code> (default with SQLite): dashboard changes are written back to <code class="inline">config.yaml</code>. <code class="inline">database</code>: they are kept in the database and <code class="inline">config.yaml</code> only seeds them once. Use <code class="inline">database</code> whenever the file can't be written or is rebuilt on deploy, including <code class="inline">FITGUARD_CONFIG</code></td></tr>
+      </tbody>
+    </table>
 
     <h2 id="dashboard-auth">Dashboard login</h2>
     <p>Separate from <code class="inline">keys:</code> above &mdash; this gates the human-facing <code class="inline">/dashboard</code> page, not API callers. Set by <code class="inline">fitguard init</code> or <code class="inline">fitguard reset-dashboard-password</code>, never by hand.</p>
@@ -233,6 +263,8 @@ dashboard:    # written by `fitguard init` / `reset-dashboard-password`
     <a href="#users">Users and keys</a>
     <a href="#fallback">Fallback</a>
     <a href="#pricing">Pricing overrides</a>
+    <a href="#server">Server</a>
+    <a href="#storage">Storage</a>
     <a href="#dashboard-auth">Dashboard login</a>
   </aside>
 </div>

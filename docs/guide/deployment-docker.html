@@ -75,6 +75,7 @@
         <div class="group">
           <div class="group-label">Support</div>
           <a href="./troubleshooting.html">Troubleshooting</a>
+          <a href="./changelog.html">Changelog</a>
         </div>
       </aside>
       <article class="guide-content">
@@ -205,12 +206,22 @@ cache:
   redis_url: redis://redis:6379/0</pre>
 
         <h2 id="alongside">Already have a Dockerfile for your own app?</h2>
-        <p>
-          FitGuard is a separate service, not something you add into your app's existing image. If your app already has
-          its own <code class="inline">Dockerfile</code> &mdash; Python, .NET, whatever &mdash; it stays exactly as it
-          is. There's no version of this where you add a Go stage to it.
-        </p>
-        <p>Two ways to run them together, depending on where your app deploys:</p>
+        <p>Three ways to run them together. The first needs no second service, no config file and no extra cost.</p>
+        <p><strong>Inside your app's container.</strong> FitGuard is one small file, so your image can carry it. Add one line to your existing <code class="inline">Dockerfile</code>, whatever language it is, and start FitGuard before your app:</p>
+        <pre>COPY --from=ghcr.io/oluiy/fitguard:0.1.3 /fitguard /usr/local/bin/fitguard
+
+# start FitGuard in the background, then your app as before
+CMD fitguard run &amp; exec your-app-start-command</pre>
+        <p>Then set these on your app's service. FitGuard configures itself from them; there is no YAML to write (full list in <a href="./deployment-paas.html#env-only">Configure with environment variables only</a>):</p>
+        <pre>ANTHROPIC_API_KEY=sk-ant-...          # the real provider key(s)
+FITGUARD_PORT=8787                    # PORT stays your app's
+FITGUARD_KEY=sk-guard-any-long-random-string
+FITGUARD_DAILY_LIMIT_USD=5
+FITGUARD_URL=http://127.0.0.1:8787/v1 # what your app calls
+FITGUARD_ADMIN_PASSWORD=...           # optional: dashboard login
+FITGUARD_DATABASE_URL=postgres://...  # FitGuard's own database</pre>
+        <p>Your app and FitGuard read the same <code class="inline">FITGUARD_KEY</code>, so they always agree on it. Give FitGuard its <strong>own</strong> database with <code class="inline">FITGUARD_DATABASE_URL</code> (a second database on the same Postgres server is fine), so its history survives redeploys. It never uses your app's <code class="inline">DATABASE_URL</code> on its own: migration tools such as Alembic or Prisma compare the database with your app's models and would write migrations deleting FitGuard's tables. To share your app's database on purpose, set <code class="inline">FITGUARD_DATABASE_URL</code> to the same address and add <code class="inline">FITGUARD_DATABASE_SCHEMA=fitguard</code>, which keeps FitGuard's tables in a section of the database those tools don't look at. SQLAlchemy-style URLs (<code class="inline">postgresql+psycopg2://</code>) work as they are.</p>
+        <div class="callout">The trade-off: the platform only exposes your app's port, so FitGuard's dashboard isn't reachable from outside. Use the second-service option if you need the dashboard on the internet.</div>
         <p><strong>Same compose file, two independent services</strong> (needs FitGuard's repo checked out alongside your app's):</p>
         <pre>services:
   your-app:
@@ -231,11 +242,7 @@ volumes:
   fitguard-data:</pre>
         <p>Your app reaches it at <code class="inline">http://fitguard:8787/v1</code> (compose's internal DNS). This is the usual code change from <a href="../guide/getting-started-example.html">the migration guide</a>, just pointed at another container instead of <code class="inline">localhost</code>.</p>
         <p><strong>Separate services on your platform</strong> (Render, Railway, and most PaaS support more than one service per project): add FitGuard as a second, independent service: its own repo connection, its own Dockerfile (the one from FitGuard's repo, not yours), then set the URL that service gets as <code class="inline">FITGUARD_URL</code> on your existing app's service. No compose file involved.</p>
-        <div class="callout">
-          FitGuard doesn't publish a ready-built image to Docker Hub or GHCR yet, so <code class="inline">build:</code>
-          pointing at its Dockerfile, or a second platform service built from its repo, are the two real options today
-          &mdash; not <code class="inline">image: fitguard:latest</code>.
-        </div>
+        <p>For both, the published image <code class="inline">ghcr.io/oluiy/fitguard</code> works in place of <code class="inline">build:</code>, and the same environment variables replace the config file.</p>
 
         <h2 id="local">Run locally (without compose)</h2>
         <pre>

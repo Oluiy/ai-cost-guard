@@ -66,6 +66,7 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
@@ -158,7 +159,7 @@
       <thead><tr><th>Component</th><th>How</th></tr></thead>
       <tbody>
         <tr><td>Prompt size</td><td>Text: sum of message text length &divide; 4, the standard rough chars-per-token heuristic. Images: a flat, deliberately generous per-image estimate (pixel dimensions aren't decoded)</td></tr>
-        <tr><td>Completion size</td><td>The request's <code class="inline">max_tokens</code>, or a 4096-token ceiling if unset</td></tr>
+        <tr><td>Completion size</td><td>The request's <code class="inline">max_tokens</code> (or <code class="inline">max_completion_tokens</code>). If neither is set: 16,384 tokens, or 1,024 for Claude models (the limit FitGuard sends to Anthropic). Multiplied by <code class="inline">n</code> when the request asks for several replies</td></tr>
         <tr><td>Cost</td><td>Both run through the same price table used for real billing</td></tr>
       </tbody>
     </table>
@@ -197,9 +198,14 @@
 
     <h2 id="caching">Caching</h2>
     <p>
-      The cache key is a SHA-256 hash of the model name plus the full request payload, minus <code class="inline">user</code> and
-      <code class="inline">stream</code> (neither changes the answer). <strong>Identical requests inside the TTL are served at zero cost and
+      The cache key is a SHA-256 hash of the FitGuard user, the model name and the full request payload, minus <code class="inline">user</code> and
+      <code class="inline">stream</code> (neither changes the answer). <strong>Identical requests from the same user inside the TTL are served at zero cost and
       zero upstream latency.</strong>
+    </p>
+    <p>
+      Each user has their own cache entries. One user is never served another user's answer, and an
+      <code class="inline">X-Cache: HIT</code> never reveals that someone else sent the same prompt. Two users
+      sending the same prompt each pay for it once.
     </p>
     <table>
       <thead><tr><th>Backend</th><th>Behavior</th></tr></thead>
@@ -253,6 +259,10 @@
     <p>
       <code class="inline">X-AI-Guard-Model-Used</code> tells you which model actually served the response. If every attempt fails,
       you get one <code class="inline">502</code>, not a cascade of confusing errors.
+    </p>
+    <p>
+      A provider <code class="inline">4xx</code> that means the request itself is wrong (a bad parameter, an unknown model)
+      is not retried, because every fallback would reject it too. You get the provider's status code and message instead of a <code class="inline">502</code>.
     </p>
 
     <h2 id="pricing">The pricing table</h2>

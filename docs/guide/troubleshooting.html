@@ -66,6 +66,7 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html" class="active">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
@@ -125,7 +126,7 @@
     <h3><code class="inline">429</code> immediately, even on a fresh budget</h3>
     <p>
       The worst-case estimate for this one request exceeds the user's entire <code class="inline">daily_limit_usd</code>.
-      Remember the estimate uses <code class="inline">max_tokens</code>, or a 4096-token ceiling when you don't set one, so a
+      Remember the estimate uses <code class="inline">max_tokens</code>, or 16,384 tokens when you don't set one (1,024 for Claude models, the limit FitGuard sends to Anthropic), so a
       request with no <code class="inline">max_tokens</code> against an expensive model can exceed a small budget on its own.
     </p>
     <p>Fix by raising the budget, setting a realistic <code class="inline">max_tokens</code>, or both. See <a href="./how-it-works.html#budget">how estimation works</a>.</p>
@@ -207,8 +208,8 @@
       returned instead.
     </p>
 
-    <h3>Budget state is per-process unless you use Redis</h3>
-    <p>And <strong>cost logging is per-process regardless</strong>. See <a href="./deployment-operations.html#proxy">scaling and operations</a>.</p>
+    <h3>Several copies need shared storage</h3>
+    <p>With SQLite, each copy of FitGuard keeps its own history and budgets. Running more than one needs Postgres (<code class="inline">storage.backend: postgres</code>) so history and settings are shared, and Redis for budgets that are exact across copies. See <a href="./deployment-operations.html#proxy">scaling and operations</a>.</p>
 
     <h3>Cost estimation is a heuristic</h3>
     <p>
@@ -231,8 +232,8 @@
     <h3>The dashboard has one account, not roles</h3>
     <p>No read-only or viewer accounts yet. Anyone with that one password sees and does everything the dashboard exposes.</p>
 
-    <h3>No Assistants or Responses API</h3>
-    <p><code class="inline">/v1/chat/completions</code> and <code class="inline">/v1/embeddings</code> only.</p>
+    <h3>Some OpenAI endpoints are not served</h3>
+    <p>Served: chat completions, embeddings, Responses (OpenAI and Groq models only, no <code class="inline">background: true</code>), files and batches, image generation, speech and transcription, and models. Not served: Assistants, Realtime, fine-tuning, and listing batches (<code class="inline">GET /v1/batches</code> returns 501).</p>
 
     <h2 id="help">Still stuck</h2>
     <p>
@@ -244,7 +245,7 @@
 
     <div class="page-nav">
       <a href="./deployment.html"><span class="label">Previous</span>Deployment</a>
-      <a href="../index.html" class="next"><span class="label">Next</span>Home</a>
+      <a href="./changelog.html" class="next"><span class="label">Next</span>Changelog</a>
     </div>
   </article>
 

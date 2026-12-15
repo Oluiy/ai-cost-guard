@@ -66,15 +66,21 @@
       <div class="group-label">Operate</div>
       <a href="./deployment.html">Deployment</a>
       <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html">Changelog</a>
     </div>
   </aside>
 
   <article class="guide-content">
     <h1>CLI reference</h1>
-    <p class="dek">Four commands you'll actually run, plus the flag that applies to all of them.</p>
+    <p class="dek">Six commands, plus the flag that applies to all of them.</p>
 
     <h2 id="init">fitguard init</h2>
-    <p>Interactive setup. Asks which providers you're using, a real API key for each, cache settings, and any number of budgeted users, each getting a generated virtual key back. Last step, a dashboard login (skippable). Writes <code class="inline">config.yaml</code> in the current directory.</p>
+    <p>Interactive setup. First asks where FitGuard will run:</p>
+    <ul>
+      <li><b>This machine</b>: writes <code class="inline">config.yaml</code> in the current directory.</li>
+      <li><b>A server, hosting platform or your app's container</b>: writes <code class="inline">fitguard.env</code> instead (owner-only permissions, added to <code class="inline">.gitignore</code>). Copy its variables into your platform's settings. See <a href="./deployment-paas.html#env-only">environment-only mode</a>.</li>
+    </ul>
+    <p>Then it asks which providers you're using, a real API key for each, cache settings, and any number of budgeted users, each getting a generated virtual key back. Last step, a dashboard login. For a server setup at least one key and the login are required, because FitGuard refuses to start from the environment without them.</p>
     <pre>fitguard init</pre>
     <p>Numeric answers (port, daily budget) are validated and re-prompt on bad input rather than silently substituting a default, a malformed budget can't turn into an accidental unlimited one. <b>If <code class="inline">config.yaml</code> already exists, you're asked to confirm before it's overwritten, existing virtual keys aren't recoverable once that happens.</b></p>
 
@@ -92,6 +98,31 @@
     <p>Sets or resets the dashboard's one admin account: a username, then a masked, confirmed password. Doesn't need the server running or the current password &mdash; it's the recovery path, since there's no email system here to send a reset link through. Also how you add a dashboard login later if you skipped it during <code class="inline">init</code>.</p>
     <pre>fitguard reset-dashboard-password</pre>
     <p>Rotates the session secret too, so it signs out any existing dashboard session, not just changes the password.</p>
+
+    <h2 id="migrate">fitguard migrate</h2>
+    <p>Creates or upgrades FitGuard's database tables without starting the server. Rarely needed: <code class="inline">fitguard run</code> does this on every start. Use it when FitGuard's database user can read and write but not create tables.</p>
+    <pre>fitguard migrate
+fitguard migrate --print-sql --schema fitguard --grant-to fitguard_app | psql "$ADMIN_URL"</pre>
+    <table>
+      <thead><tr><th>Flag</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code class="inline">--print-sql</code></td><td>Print the Postgres SQL instead of running it, for a DBA to apply</td></tr>
+        <tr><td><code class="inline">--schema</code></td><td>With <code class="inline">--print-sql</code>: the schema for FitGuard's tables (default: from the config)</td></tr>
+        <tr><td><code class="inline">--grant-to</code></td><td>With <code class="inline">--print-sql</code>: also give this database user read and write access</td></tr>
+      </tbody>
+    </table>
+    <p>See <a href="./deployment-operations.html#locked-down">locked-down database users</a>.</p>
+
+    <h2 id="import-history">fitguard import-history</h2>
+    <p>Copies request history from a SQLite <code class="inline">fitguard.db</code> into the database the config points at. Use it once when moving from SQLite to Postgres, so the dashboard and today's budgets keep the old spend.</p>
+    <pre>fitguard import-history --from ./data/fitguard.db --config prod.yaml</pre>
+    <table>
+      <thead><tr><th>Flag</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td><code class="inline">--from</code></td><td>The SQLite file to copy from (default: <code class="inline">&lt;data_dir&gt;/fitguard.db</code>)</td></tr>
+        <tr><td><code class="inline">--force</code></td><td>Import even if the destination already has request rows</td></tr>
+      </tbody>
+    </table>
 
     <h2 id="flags">Global flags</h2>
     <table>
@@ -116,6 +147,8 @@
     <a href="#add-provider">fitguard add-provider</a>
     <a href="#run">fitguard run</a>
     <a href="#reset-dashboard-password">fitguard reset-dashboard-password</a>
+    <a href="#migrate">fitguard migrate</a>
+    <a href="#import-history">fitguard import-history</a>
     <a href="#flags">Global flags</a>
   </aside>
 </div>

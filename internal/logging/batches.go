@@ -1,3 +1,9 @@
+// Batch and file ownership, plus batch cost settlement. Every FitGuard key
+// shares one upstream account, so without these tables any key could
+// read, cancel or list another user's batches by id. A file or batch
+// exists for a caller only if FitGuard recorded it as theirs. The tables
+// are created in migrations.go.
+
 package logging
 
 import (
@@ -7,45 +13,7 @@ import (
 	"time"
 )
 
-// Batch and file ownership. The upstream account is shared by every
-// FitGuard key, so without this table any key could read, cancel or list
-// another user's batches and files by id. A file or batch exists for a
-// caller only if FitGuard recorded it as theirs.
-
-func (s *Store) migrateBatches() error {
-	realType := "REAL"
-	if s.pg {
-		realType = "DOUBLE PRECISION"
-	}
-	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS fitguard_files (
-	file_id TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL,
-	provider TEXT NOT NULL,
-	models TEXT NOT NULL,
-	estimated_usd ` + realType + ` NOT NULL,
-	created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS fitguard_batches (
-	batch_id TEXT PRIMARY KEY,
-	user_id TEXT NOT NULL,
-	provider TEXT NOT NULL,
-	endpoint TEXT NOT NULL,
-	status TEXT NOT NULL,
-	output_file_id TEXT NOT NULL,
-	error_file_id TEXT NOT NULL,
-	estimated_usd ` + realType + ` NOT NULL,
-	settled INTEGER NOT NULL,
-	cost_usd ` + realType + ` NOT NULL,
-	created_at TEXT NOT NULL,
-	updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_batches_pending ON fitguard_batches(settled);
-`)
-	return err
-}
-
-// BatchFile is an uploaded batch input (or a batch's output) FitGuard knows about.
+// BatchFile is an uploaded batch input file and who owns it.
 type BatchFile struct {
 	FileID       string
 	UserID       string
@@ -68,6 +36,8 @@ type Batch struct {
 	CostUSD      float64
 }
 
+// SaveBatchFile records an uploaded file. A repeat of the same id is
+// ignored.
 func (s *Store) SaveBatchFile(ctx context.Context, f BatchFile) error {
 	_, err := s.exec(ctx,
 		`INSERT INTO fitguard_files (file_id, user_id, provider, models, estimated_usd, created_at) VALUES (?, ?, ?, ?, ?, ?)
@@ -88,6 +58,8 @@ func (s *Store) GetBatchFile(ctx context.Context, fileID, userID string) (BatchF
 	return f, err == nil, err
 }
 
+// SaveBatch records a new, unsettled batch. A repeat of the same id is
+// ignored.
 func (s *Store) SaveBatch(ctx context.Context, b Batch) error {
 	now := toDBTime(time.Now())
 	_, err := s.exec(ctx,
@@ -109,7 +81,7 @@ func scanBatch(row interface{ Scan(...any) error }) (Batch, error) {
 }
 
 // GetBatch returns the batch only when userID owns it. An empty userID
-// skips the check (the settler works across all users).
+// skips the check, for the settler, which works across all users.
 func (s *Store) GetBatch(ctx context.Context, batchID, userID string) (Batch, bool, error) {
 	q, args := `SELECT `+batchColumns+` FROM fitguard_batches WHERE batch_id = ?`, []any{batchID}
 	if userID != "" {
@@ -122,7 +94,7 @@ func (s *Store) GetBatch(ctx context.Context, batchID, userID string) (Batch, bo
 	return b, err == nil, err
 }
 
-// PendingBatches lists batches whose cost hasn't been settled yet.
+// PendingBatches lists up to 200 unsettled batches, oldest first.
 func (s *Store) PendingBatches(ctx context.Context) ([]Batch, error) {
 	rows, err := s.query(ctx, `SELECT `+batchColumns+` FROM fitguard_batches WHERE settled = 0 ORDER BY created_at LIMIT 200`)
 	if err != nil {
@@ -140,6 +112,18 @@ func (s *Store) PendingBatches(ctx context.Context) ([]Batch, error) {
 	return out, rows.Err()
 }
 
+// UnsettledBatchEstimate totals the estimates of userID's batches that
+// have not settled, created in the last 48 hours. Batches finish within
+// 24 hours upstream, so an older unsettled one is stuck, not running, and
+// should not hold the user's budget forever.
+func (s *Store) UnsettledBatchEstimate(ctx context.Context, userID string) (float64, error) {
+	var total float64
+	err := s.queryRow(ctx,
+		`SELECT COALESCE(SUM(estimated_usd), 0) FROM fitguard_batches WHERE user_id = ? AND settled = 0 AND created_at >= ?`,
+		userID, toDBTime(time.Now().Add(-48*time.Hour))).Scan(&total)
+	return total, err
+}
+
 // UpdateBatchStatus records the latest status and output file ids.
 func (s *Store) UpdateBatchStatus(ctx context.Context, batchID, status, outputFileID, errorFileID string) error {
 	_, err := s.exec(ctx,
@@ -148,9 +132,9 @@ func (s *Store) UpdateBatchStatus(ctx context.Context, batchID, status, outputFi
 	return err
 }
 
-// SettleBatch marks the batch settled exactly once. It reports whether
-// this call was the one that settled it, so two instances racing to settle
-// the same batch can't both log its cost.
+// SettleBatch marks the batch settled and reports whether this call did
+// it. Only the winner logs the cost, so two instances settling the same
+// batch can't both charge for it.
 func (s *Store) SettleBatch(ctx context.Context, batchID string, costUSD float64) (bool, error) {
 	res, err := s.exec(ctx,
 		`UPDATE fitguard_batches SET settled = 1, cost_usd = ?, updated_at = ? WHERE batch_id = ? AND settled = 0`,

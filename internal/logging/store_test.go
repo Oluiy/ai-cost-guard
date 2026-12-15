@@ -213,11 +213,9 @@ func TestListRequestsOrderFilterAndPagination(t *testing.T) {
 	}
 }
 
-// TestListRequestsProviderModelsFilter is the fix for filtering cost by
-// provider: since requests have no provider column, the dashboard
-// resolves a provider to its set of model names and passes that set here
-// as providerModels — this confirms the resulting "model IN (...)"
-// filter behaves like the existing single-model filter, but over a set.
+// TestListRequestsProviderModelsFilter checks that providerModels, the
+// model names a provider filter resolves to, filters like the single
+// model filter but over a set.
 func TestListRequestsProviderModelsFilter(t *testing.T) {
 	ctx := context.Background()
 	store, err := Open(filepath.Join(t.TempDir(), "test.db"))

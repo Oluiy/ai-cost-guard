@@ -1,5 +1,9 @@
-// Command fitguard runs a self-hostable, cost-protected AI gateway that is
-// drop-in compatible with the OpenAI chat completions API.
+// Command fitguard runs a self-hostable AI gateway that speaks the OpenAI
+// API and enforces per-user daily budgets.
+//
+// This file only declares the commands, their flags and help text. Each
+// command's work is in internal/cli; a new command is a cobra.Command here
+// plus a Run function there.
 package main
 
 import (
@@ -11,6 +15,7 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/cli"
 )
 
+// version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
 func main() {
@@ -24,11 +29,12 @@ func main() {
 			"OpenAI/Anthropic/Gemini/Groq/Together, adding response caching, per-user daily budgets, " +
 			"automatic fallback, and cost logging. \n Point your OpenAI SDK's baseURL at fitguard " +
 			"instead of the provider directly; nothing else about your client code changes.\n\n" +
-			"Run `fitguard init` first to generate a config.yaml, then `fitguard run` to start it.\n\n" +
+			"Run `fitguard init` to set it up: it writes a config.yaml for this machine, or the environment " +
+			"variables for a server, hosting platform or your app's container. Then `fitguard run` to start it.\n\n" +
 			"Full documentation: https://ai-cost-guard-ruddy.vercel.app",
-		// Runtime failures (bad config, port in use, provider unreachable)
-		// aren't usage mistakes — don't dump command help/usage for them.
-		// Errors are printed once, below, with consistent styling.
+		// Runtime failures (bad config, port in use) aren't usage
+		// mistakes, so don't print the usage text for them. Errors are
+		// printed once, below.
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -109,7 +115,26 @@ func main() {
 	importCmd.Flags().StringVar(&importFrom, "from", "", "path to the SQLite fitguard.db (default: <data_dir>/fitguard.db)")
 	importCmd.Flags().BoolVar(&importForce, "force", false, "import even if the destination already has request rows")
 
-	root.AddCommand(initCmd, runCmd, resetPasswordCmd, addProviderCmd, importCmd)
+	var migratePrintSQL bool
+	var migrateSchema, migrateGrantTo string
+	migrateCmd := &cobra.Command{
+		Use:   "migrate",
+		Short: "Create or upgrade FitGuard's database tables without starting it",
+		Long: "FitGuard creates and upgrades its own tables on every start, whatever stack the application " +
+			"around it uses, so this is rarely needed. Use it when FitGuard's database user may read and write " +
+			"but not create tables: run it once with a user that can, or print the SQL with --print-sql for a " +
+			"database administrator to run (Postgres). After that, FitGuard starts without needing to create anything.",
+		Example: "  fitguard migrate\n" +
+			"  fitguard migrate --print-sql --schema fitguard --grant-to fitguard_app > fitguard.sql",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			return cli.RunMigrate(configPath, migratePrintSQL, migrateSchema, migrateGrantTo)
+		},
+	}
+	migrateCmd.Flags().BoolVar(&migratePrintSQL, "print-sql", false, "print the Postgres SQL instead of running it")
+	migrateCmd.Flags().StringVar(&migrateSchema, "schema", "", "with --print-sql: FitGuard's schema (default: from the config, else the database default)")
+	migrateCmd.Flags().StringVar(&migrateGrantTo, "grant-to", "", "with --print-sql: also give this database user read and write access")
+
+	root.AddCommand(initCmd, runCmd, resetPasswordCmd, addProviderCmd, importCmd, migrateCmd)
 
 	if err := root.Execute(); err != nil {
 		pterm.Error.Println(err)

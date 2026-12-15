@@ -198,3 +198,118 @@ func TestDialect_ReopeningIsANoOp(t *testing.T) {
 		})
 	}
 }
+
+// An operator may point FitGuard at their application's own database. A
+// table there called "requests" is theirs: FitGuard must neither write to
+// it nor add columns to it.
+func TestPostgres_LeavesAnApplicationsOwnRequestsTableAlone(t *testing.T) {
+	base := os.Getenv("FITGUARD_TEST_POSTGRES_URL")
+	if base == "" {
+		t.Skip("FITGUARD_TEST_POSTGRES_URL not set")
+	}
+	s := openPostgresSchema(t, base)
+	ctx := context.Background()
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS requests (id TEXT, note TEXT)`,
+		`INSERT INTO requests VALUES ('theirs', 'keep me')`,
+	} {
+		if _, err := s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.migrate(); err != nil { // a restart with their table present
+		t.Fatalf("migrate: %v", err)
+	}
+	if _, err := s.Insert(ctx, Record{UserID: "alice", Model: "gpt-4o", CostUSD: 1, StatusCode: 200}); err != nil {
+		t.Fatal(err)
+	}
+	var rows, cols int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'requests'`).Scan(&cols); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || cols != 2 {
+		t.Fatalf("the application's table was changed: %d rows, %d columns, want 1 and 2", rows, cols)
+	}
+	if n, err := s.CountRequests(ctx); err != nil || n != 1 {
+		t.Fatalf("FitGuard's own log: n=%d err=%v, want 1", n, err)
+	}
+}
+
+func TestNormalizePostgresURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"postgresql+psycopg2://u:p@h/db?sslmode=require": "postgresql://u:p@h/db?sslmode=require",
+		"postgresql+asyncpg://u:p@h:5432/db?ssl=require": "postgresql://u:p@h:5432/db?sslmode=require",
+		"postgres://u:p@h/db":                            "postgres://u:p@h/db",
+	} {
+		if got := NormalizePostgresURL(in); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+}
+
+// Sharing an application's database with FitGuard in its own schema: the
+// schema is created, every FitGuard table lands in it, and the application's
+// default schema (what migration tools compare against) gains nothing.
+func TestPostgres_OwnSchemaInASharedDatabase(t *testing.T) {
+	base := os.Getenv("FITGUARD_TEST_POSTGRES_URL")
+	if base == "" {
+		t.Skip("FITGUARD_TEST_POSTGRES_URL not set")
+	}
+	// The application: a plain connection to the shared database, using its
+	// default schema the way an app and its migration tool do.
+	app, err := sql.Open("pgx", base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	appSchema := ""
+	if err := app.QueryRow(`SELECT current_schema()`).Scan(&appSchema); err != nil {
+		t.Fatal(err)
+	}
+	own := fmt.Sprintf("fg_%d", time.Now().UnixNano())
+	t.Cleanup(func() { app.Exec(`DROP SCHEMA IF EXISTS ` + own + ` CASCADE`) })
+	count := func(schema string) int {
+		var n int
+		app.QueryRow(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = $1 AND table_name LIKE 'fitguard%'`, schema).Scan(&n)
+		return n
+	}
+	before := count(appSchema)
+
+	u, _ := url.Parse(base)
+	q := u.Query()
+	q.Set("search_path", own)
+	u.RawQuery = q.Encode()
+	s, err := OpenPostgres(u.String())
+	if err != nil {
+		t.Fatalf("OpenPostgres with its own schema: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.Insert(context.Background(), Record{UserID: "a", Model: "gpt-4o", CostUSD: 1, StatusCode: 200}); err != nil {
+		t.Fatal(err)
+	}
+
+	if count(own) < 4 {
+		t.Errorf("FitGuard's tables are not in schema %s (found %d)", own, count(own))
+	}
+	if after := count(appSchema); after != before {
+		t.Errorf("the application's schema %s gained %d FitGuard tables", appSchema, after-before)
+	}
+}
+
+func TestSearchPathSchema(t *testing.T) {
+	for in, want := range map[string]string{
+		"postgres://u@h/db?search_path=fitguard":        "fitguard",
+		"postgres://u@h/db?search_path=fitguard,public": "fitguard",
+		"postgres://u@h/db?search_path=public":          "",
+		"postgres://u@h/db?search_path=%22odd%22":       "",
+		"postgres://u@h/db":                             "",
+	} {
+		if got := searchPathSchema(in); got != want {
+			t.Errorf("%s: got %q want %q", in, got, want)
+		}
+	}
+}

@@ -1,3 +1,8 @@
+// Runtime settings (dashboard logins, virtual keys, budgets, fallbacks,
+// cache settings) saved in the fitguard_state table, so a PaaS deploy
+// needs one connection string and a redeploy loses nothing. See
+// config.StorageConfig. The table is created in migrations.go.
+
 package logging
 
 import (
@@ -11,31 +16,15 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/config"
 )
 
-// The same database that holds the request log also holds the settings
-// that change at runtime (see config.StorageConfig): dashboard logins,
-// virtual keys, budgets, the fallback list, cache settings. Keeping them
-// together means one connection string is all a PaaS deployment needs, and
-// a redeploy can't lose either.
-//
-// They're stored as one JSON document under one name rather than as a
-// table per concept. It's a handful of small rows' worth of data that is
-// always read and written whole, so a single row can't be half-updated
-// (a saved budget without its matching key), and a new setting is a new
-// JSON field rather than a migration.
+// stateName is the one row that holds all settings as a JSON document.
+// One row is always read and written whole, so it can't be half updated
+// (a budget saved without its key), and a new setting needs no migration.
+// The last save wins: two instances saving at once can overwrite each
+// other.
 const stateName = "operational"
 
 // The store is what Settings persists through.
 var _ config.StateStore = (*Store)(nil)
-
-func (s *Store) migrateState() error {
-	_, err := s.db.Exec(`
-CREATE TABLE IF NOT EXISTS fitguard_state (
-	name TEXT PRIMARY KEY,
-	value TEXT NOT NULL,
-	updated_at TEXT NOT NULL
-)`)
-	return err
-}
 
 // LoadState implements config.StateStore. ok is false when nothing has been
 // saved yet (a fresh database).
@@ -61,7 +50,7 @@ func (s *Store) SaveState(ctx context.Context, st config.State) error {
 	if err != nil {
 		return fmt.Errorf("encoding settings: %w", err)
 	}
-	// Upsert syntax is shared by SQLite (3.24+) and Postgres.
+	// SQLite (3.24+) and Postgres share this upsert syntax.
 	_, err = s.exec(ctx,
 		`INSERT INTO fitguard_state (name, value, updated_at) VALUES (?, ?, ?)
 		 ON CONFLICT (name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,

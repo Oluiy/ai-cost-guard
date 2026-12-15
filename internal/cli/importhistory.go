@@ -1,3 +1,7 @@
+// `fitguard import-history`: copy the request log from a SQLite file into
+// the configured database, usually when moving to Postgres, so the
+// dashboard keeps its history.
+
 package cli
 
 import (
@@ -12,13 +16,13 @@ import (
 	"github.com/Oluiy/ai-cost-guard/internal/logging"
 )
 
+// importPage is how many rows are read from the source at a time.
 const importPage = 1000
 
 // RunImportHistory copies request history from a SQLite file into the
 // store the config points at (normally Postgres), keeping each row's
-// original timestamp. Rows are copied, never moved: the source is left
-// alone. A destination that already has history is refused unless force is
-// set, because running this twice would otherwise silently double every
+// timestamp. The source is only read. A destination that already has
+// history is refused unless force is set: a second run would double every
 // number on the dashboard.
 func RunImportHistory(configPath, from string, force bool) error {
 	cfg, err := config.Load(configPath)
@@ -40,7 +44,7 @@ func RunImportHistory(configPath, from string, force bool) error {
 
 	var dst *logging.Store
 	if cfg.Storage.IsPostgres() {
-		dst, err = logging.OpenPostgres(cfg.Storage.PostgresURL)
+		dst, err = logging.OpenPostgres(cfg.Storage.PostgresDSN())
 		if err != nil {
 			return fmt.Errorf("connecting to postgres at %s: %w", maskDBURL(cfg.Storage.PostgresURL), err)
 		}
@@ -90,6 +94,7 @@ func RunImportHistory(configPath, from string, force bool) error {
 	return nil
 }
 
+// mustAbs is filepath.Abs, falling back to p itself on error.
 func mustAbs(p string) string {
 	a, err := filepath.Abs(p)
 	if err != nil {

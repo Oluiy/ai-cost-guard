@@ -1,3 +1,8 @@
+// Settings: the part of the config that changes while FitGuard runs
+// (cache, fallback, budgets, keys, dashboard login), shared by request
+// goroutines and the dashboard. Apply is the dashboard's write path. Where
+// settings are stored is in settings_state.go and state.go.
+
 package config
 
 import (
@@ -21,21 +26,23 @@ func generateKey() (string, error) {
 	return "sk-guard-" + hex.EncodeToString(b), nil
 }
 
-// Settings holds the subset of Config the dashboard can change while
-// fitguard is running: cache on/off, cache TTL, fallback list, and
-// per-user budgets. Everything else (provider credentials, virtual keys,
-// session secret, port, data_dir) stays on Config and is terminal-only.
+// Settings guards the parts of Config that change while FitGuard runs:
+// cache on/off and TTL, the fallback list, budgets, virtual keys and the
+// dashboard login. Provider keys, port and data_dir never change.
 //
-// Every field here is read by request goroutines and written by the
-// dashboard handler. Use the accessor methods only — reading
-// cfg.Cache.TTL directly while Apply runs is a data race.
+// Request goroutines read these while the dashboard writes them. Use the
+// methods only: reading cfg.Cache.TTL directly while Apply runs is a data
+// race.
 type Settings struct {
 	mu   sync.RWMutex
 	path string
 	cfg  *Config
-	// store, when set, is where runtime-mutable settings are persisted
-	// instead of the config file (see StorageConfig).
+	// store, when set, is where settings are saved instead of the
+	// config file (see StorageConfig).
 	store StateStore
+	// saves counts persists. Reload compares it before and after reading
+	// the store, so a read that started before a save can't undo it.
+	saves uint64
 }
 
 // NewSettings wraps cfg for live updates, persisting to path on change.
@@ -67,9 +74,9 @@ func (s *Settings) Fallback() []string {
 	return out
 }
 
-// Budget returns the daily limit for userID and whether one is
-// configured at all; "no entry" and "entry with a zero limit" are
-// different states to the budget enforcer.
+// Budget returns the daily limit for userID and whether one is configured.
+// "No entry" and "a zero limit" differ to the budget enforcer: fail_closed
+// refuses the first, while 0 always means unlimited.
 func (s *Settings) Budget(userID string) (Budget, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -77,18 +84,17 @@ func (s *Settings) Budget(userID string) (Budget, bool) {
 	return b, ok
 }
 
-// Editable is the wire shape of everything the dashboard may read or
-// write. Kept separate from Config so the API surface can't accidentally
-// grow to include credentials.
+// Editable is the JSON the dashboard settings page reads and writes. It is
+// separate from Config so the API can't start exposing credentials by
+// accident.
 type Editable struct {
 	CacheEnabled    bool               `json:"cache_enabled"`
 	CacheTTLSeconds int                `json:"cache_ttl_seconds"`
 	Fallback        []string           `json:"fallback"`
 	Users           map[string]float64 `json:"users"` // user_id -> daily_limit_usd
 
-	// Providers and AvailableModels are read-only context for the UI
-	// (ignored on write): which providers are configured and which chat
-	// models they serve, so the fallback picker can offer valid choices.
+	// Providers and AvailableModels are read-only (ignored on write), so
+	// the fallback picker only offers models a configured provider serves.
 	Providers       []string `json:"providers,omitempty"`
 	AvailableModels []string `json:"available_models,omitempty"`
 }
@@ -121,11 +127,12 @@ func (s *Settings) Snapshot() Editable {
 	}
 }
 
-// maxCacheTTLSeconds caps a cache entry at 30 days, to guard against a
-// mistyped value pinning entries in memory indefinitely.
+// maxCacheTTLSeconds caps a cache entry at 30 days, so a mistyped value
+// can't keep entries in memory forever.
 const maxCacheTTLSeconds = 60 * 60 * 24 * 30
 
-// ValidateEditable checks e without applying it.
+// ValidateEditable checks e without applying it. It needs no lock, so the
+// checks that read live settings are in Apply.
 func ValidateEditable(e Editable) error {
 	if e.CacheTTLSeconds < 1 || e.CacheTTLSeconds > maxCacheTTLSeconds {
 		return fmt.Errorf("cache_ttl_seconds must be between 1 and %d (30 days), got %d",
@@ -135,13 +142,8 @@ func ValidateEditable(e Editable) error {
 		if strings.TrimSpace(id) == "" {
 			return fmt.Errorf("user id cannot be empty or whitespace")
 		}
-		// limit < 0 alone doesn't catch NaN/Inf, which compare false
-		// against every bound and would silently disable enforcement.
-		if math.IsNaN(limit) || math.IsInf(limit, 0) {
-			return fmt.Errorf("daily limit for %q must be a real number", id)
-		}
-		if limit < 0 {
-			return fmt.Errorf("daily limit for %q cannot be negative, got %v", id, limit)
+		if err := CheckDailyLimit(id, limit); err != nil {
+			return err
 		}
 	}
 	for i, model := range e.Fallback {
@@ -152,10 +154,9 @@ func ValidateEditable(e Editable) error {
 	return nil
 }
 
-// checkKeysStillBudgeted rejects an update that would drop the budget for
-// a user_id a virtual key still maps to, since an absent budget entry
-// means unlimited spend. Set the limit to 0 instead to make a key
-// unmetered explicitly.
+// checkKeysStillBudgeted rejects an update that drops the budget of a
+// user_id a virtual key still maps to: no budget entry means unlimited
+// spend. A limit of 0 is the explicit way to make a key unmetered.
 func (s *Settings) checkKeysStillBudgeted(next map[string]float64) error {
 	orphaned := map[string]bool{}
 	for _, userID := range s.cfg.Keys {
@@ -186,14 +187,13 @@ func pluralSubject(n int) string {
 	return "them"
 }
 
-// Apply validates e, swaps it into live state, and persists it. A
-// rejected update leaves the running config untouched; a failed write
-// rolls back the in-memory change too, so the process and the file never
-// disagree.
-// Apply returns the virtual keys newly issued for any user_id in e.Users
-// that had no existing key, keyed by user_id, so the caller can show them
-// once. A user added only through Apply otherwise has a budget but no
-// way to authenticate as it.
+// Apply validates e, swaps it into live state, and saves it. A rejected
+// update changes nothing, and a failed save rolls the memory change back,
+// so the running process and the stored settings never disagree.
+//
+// A user in e.Users with no key gets a new one, or it would have a budget
+// nobody can use. The new keys are returned by user_id so the caller can
+// show them once.
 func (s *Settings) Apply(e Editable) (issuedKeys map[string]string, err error) {
 	if err := ValidateEditable(e); err != nil {
 		return nil, err
@@ -205,8 +205,7 @@ func (s *Settings) Apply(e Editable) (issuedKeys map[string]string, err error) {
 	if err := s.checkKeysStillBudgeted(e.Users); err != nil {
 		return nil, err
 	}
-	// Needs the lock: reads s.cfg.Providers, which ValidateEditable
-	// (deliberately pure) can't see.
+	// Here, not in ValidateEditable: it reads s.cfg.Providers.
 	if err := ValidateFallback(e.Fallback, s.cfg.Providers); err != nil {
 		return nil, err
 	}
@@ -255,4 +254,19 @@ func (s *Settings) Apply(e Editable) (issuedKeys map[string]string, err error) {
 		return nil, fmt.Errorf("persisting settings: %w", err)
 	}
 	return issued, nil
+}
+
+// CheckDailyLimit rejects a daily limit that would quietly turn off the
+// budget. A negative limit, NaN and Inf all slip past "limit <= 0 means
+// unlimited" style checks (NaN compares false against every number), so
+// every place a limit comes in (config file, environment, dashboard,
+// `fitguard init`) goes through here. 0 is allowed: it means unlimited.
+func CheckDailyLimit(user string, usd float64) error {
+	if math.IsNaN(usd) || math.IsInf(usd, 0) {
+		return fmt.Errorf("daily limit for %q must be a number, got %v", user, usd)
+	}
+	if usd < 0 {
+		return fmt.Errorf("daily limit for %q cannot be negative, got %v", user, usd)
+	}
+	return nil
 }

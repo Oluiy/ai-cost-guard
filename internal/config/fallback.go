@@ -1,3 +1,6 @@
+// Validation of the fallback model list, shared by config loading and
+// dashboard edits. Which provider serves a model comes from internal/cost.
+
 package config
 
 import (
@@ -9,9 +12,8 @@ import (
 )
 
 // ValidateFallback rejects any fallback model that isn't served by one of
-// the configured providers. A fallback naming an unconfigured provider is
-// silently skipped at request time, so the chain degrades to nothing
-// exactly when it's needed; failing at config time makes that visible.
+// the configured providers. At request time such a model is skipped
+// silently, so the chain would be empty exactly when it's needed.
 func ValidateFallback(fallback []string, providers map[string]Provider) error {
 	if len(providers) == 0 {
 		return nil

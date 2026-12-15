@@ -65,11 +65,8 @@ func TestParseNonNegativeUSD_StripsDollarSign(t *testing.T) {
 	}
 }
 
-// This is the exact bug this function exists to fix: fmt.Sscanf("abc",
-// "%f", &limit) silently left limit at its zero value (0), which the
-// budget enforcer treats as "unlimited" — a typo during setup could
-// silently grant unlimited spend. parseNonNegativeUSD must error instead
-// of returning a fabricated zero.
+// A typo must be an error, not 0: the budget enforcer treats 0 as
+// unlimited, so a silent zero would grant unlimited spend.
 func TestParseNonNegativeUSD_RejectsMalformedInputInsteadOfSilentlyZeroing(t *testing.T) {
 	for _, in := range []string{"abc", "", "five", "5.0.0", "$"} {
 		if _, err := parseNonNegativeUSD(in); err == nil {
@@ -119,6 +116,14 @@ func TestParseIntInRange_CacheTTLBounds(t *testing.T) {
 	for _, in := range invalid {
 		if _, err := parseIntInRange(in, minTTL, maxTTL); err == nil {
 			t.Errorf("parseIntInRange(%q) accepted an invalid TTL", in)
+		}
+	}
+}
+
+func TestParseNonNegativeUSD_RefusesNaNAndInf(t *testing.T) {
+	for _, bad := range []string{"NaN", "Inf", "+Inf", "infinity"} {
+		if _, err := parseNonNegativeUSD(bad); err == nil {
+			t.Errorf("%q was accepted", bad)
 		}
 	}
 }

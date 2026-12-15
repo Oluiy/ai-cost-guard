@@ -1,3 +1,7 @@
+// `fitguard reset-dashboard-password`: the recovery path for the dashboard
+// login. It needs neither the old password nor a running server, and
+// writes to the config file or the database, wherever settings live.
+
 package cli
 
 import (
@@ -15,10 +19,9 @@ import (
 )
 
 // RunResetDashboardPassword sets or resets the dashboard admin account in
-// configPath, or in the database when settings live there (the postgres
-// backend, or storage.state: database), where a config file can't be written
-// back. Doesn't require the current password or a running server;
-// also works as first-time setup if init skipped the dashboard login.
+// configPath, or in the database when settings live there (postgres, or
+// storage.state: database). It also works as first-time setup when init
+// skipped the login. Other dashboard accounts are removed.
 func RunResetDashboardPassword(configPath string) error {
 	cfg, err := config.Load(configPath)
 	if err != nil {
@@ -47,7 +50,7 @@ func RunResetDashboardPassword(configPath string) error {
 		return err
 	}
 
-	// Rotated on every reset so a password change also signs out any
+	// A new secret on every reset, so the change also signs out every
 	// existing session.
 	sessionSecret, err := auth.GenerateSecret()
 	if err != nil {
@@ -73,12 +76,12 @@ func RunResetDashboardPassword(configPath string) error {
 }
 
 // saveDashboardToDatabase writes the new login into the stored settings. A
-// running server picks it up on its next reload (within 30 seconds).
+// running server picks it up on its next reload, within 30 seconds.
 func saveDashboardToDatabase(configPath string, cfg *config.Config) error {
 	var store *logging.Store
 	var err error
 	if cfg.Storage.IsPostgres() {
-		store, err = logging.OpenPostgres(cfg.Storage.PostgresURL)
+		store, err = logging.OpenPostgres(cfg.Storage.PostgresDSN())
 		if err != nil {
 			return fmt.Errorf("connecting to postgres at %s: %w", maskDBURL(cfg.Storage.PostgresURL), err)
 		}
@@ -96,9 +99,9 @@ func saveDashboardToDatabase(configPath string, cfg *config.Config) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	// Attach first so the rest of the stored settings (budgets, keys) are
-	// loaded rather than overwritten with the config file's copy. The
-	// login was already put on cfg above, so re-apply it after the attach.
+	// Attach first, so the stored budgets and keys are loaded rather than
+	// overwritten by the config file's copy. Attaching can replace
+	// cfg's login too, so set the new one again afterwards.
 	want := cfg.Dashboard
 	settings := config.NewSettings(configPath, cfg)
 	if _, err := settings.AttachStore(ctx, store); err != nil {

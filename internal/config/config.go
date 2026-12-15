@@ -1,4 +1,10 @@
-// Package config loads and validates fitguard's YAML configuration.
+// Package config loads and validates FitGuard's configuration: a YAML file,
+// the same YAML in FITGUARD_CONFIG, or plain environment variables when there
+// is no file (envmode.go).
+//
+// This file holds the Config types, Load, Validate, Warnings and Save. A new
+// setting needs a field here, a default in Validate, and an environment
+// variable in envmode.go if hosted setups need it.
 package config
 
 import (
@@ -31,22 +37,28 @@ type Config struct {
 	// X-Forwarded-For/-Proto. Empty (default) uses the real peer address;
 	// set it when running behind nginx/Caddy/a load balancer.
 	TrustedProxies []string `yaml:"trusted_proxies"`
-	// Pricing corrects or extends internal/cost's built-in price table,
-	// keyed by model name. The built-in table is a manually maintained
-	// snapshot of each provider's published pricing and drifts whenever a
-	// provider changes prices; this is the fix for that drift — an
-	// operator can correct a stale price (or add a model the table
-	// doesn't know about yet) here, without waiting on a fitguard release.
+	// Pricing corrects or adds model prices, keyed by model name. The
+	// built-in table in internal/cost goes stale when a provider changes
+	// its prices; this fixes it without waiting for a release.
 	Pricing map[string]PricingOverride `yaml:"pricing"`
 	// Storage picks the request-log backend and where runtime-mutable
-	// settings live. Omitted means SQLite with settings in this file, the
-	// original behaviour.
+	// settings live. Omitted means SQLite, with settings kept in this file.
 	Storage StorageConfig `yaml:"storage,omitempty"`
 
-	// FromEnv is true when this config came from FITGUARD_CONFIG rather
-	// than a file, which means nothing written back to the file would
-	// survive a restart (the env var wins every boot).
+	// FromEnv is true when the config came from the environment
+	// (FITGUARD_CONFIG or environment-only mode), not a file. Anything
+	// written back to a file would not survive a restart.
 	FromEnv bool `yaml:"-"`
+
+	// Pinned is set in environment-only mode: the settings the environment
+	// gives, applied whenever their variable changes. See envmode.go.
+	Pinned *Pinned `yaml:"-"`
+	// EnvApplied is State.EnvApplied, carried with the rest of the state.
+	EnvApplied map[string]string `yaml:"-"`
+
+	// source is the text this config was loaded from, before ${VAR}
+	// expansion, so Save can keep the references. See envrefs.go.
+	source []byte
 }
 
 // PricingOverride replaces (for a model already in the built-in table) or
@@ -54,11 +66,14 @@ type Config struct {
 type PricingOverride struct {
 	InputPer1K  float64 `yaml:"input_per_1k"`
 	OutputPer1K float64 `yaml:"output_per_1k"`
-	// Provider and Embedding are only required when adding a model the
-	// built-in table doesn't already have; correcting an existing
-	// entry's price only needs the two fields above.
+	// Provider and Embedding are only needed for a model the built-in
+	// table doesn't have. Correcting a price needs just the two above.
 	Provider  string `yaml:"provider,omitempty"`
 	Embedding bool   `yaml:"embedding,omitempty"`
+	// Per-unit prices, for image, speech and transcription models.
+	PerImage        float64 `yaml:"per_image,omitempty"`
+	PerMinuteAudio  float64 `yaml:"per_minute_audio,omitempty"`
+	Per1KCharsAudio float64 `yaml:"per_1k_chars_audio,omitempty"`
 }
 
 // Provider holds credentials/config for an upstream LLM provider.
@@ -96,17 +111,17 @@ type RouteConfig struct {
 }
 
 // DashboardConfig protects the /dashboard UI with a login. Users is a
-// list so more than one account can be added later without a config
-// migration; `fitguard init` only creates one today.
+// list so more accounts can be added later without a config migration;
+// `fitguard init` creates one.
 type DashboardConfig struct {
 	// SessionSecret signs session cookies. Generated once by `fitguard
 	// init` so sessions survive restarts.
 	SessionSecret string          `yaml:"session_secret" json:"session_secret"`
 	Users         []DashboardUser `yaml:"users" json:"users"`
 	// SessionTTLHours is how long a login stays valid. Defaults to 168
-	// (7 days). Sessions can't be revoked individually; rotating
-	// SessionSecret via `fitguard reset-dashboard-password` invalidates
-	// all of them at once.
+	// (7 days). Sessions can't be revoked one by one: rotating
+	// SessionSecret (`fitguard reset-dashboard-password` does) signs
+	// everyone out.
 	SessionTTLHours int `yaml:"session_ttl_hours" json:"session_ttl_hours"`
 }
 
@@ -117,6 +132,7 @@ type DashboardUser struct {
 	PasswordHash string `yaml:"password_hash" json:"password_hash"`
 }
 
+// DefaultPort is where FitGuard listens when no port is set.
 const DefaultPort = 8787
 
 var bracedEnvVarPattern = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -131,11 +147,11 @@ func expandBracedEnvVars(s string) string {
 	})
 }
 
-// Load reads and parses a YAML config. If FITGUARD_CONFIG is set, its
-// value is used as the config content directly instead of reading path —
-// this is what lets platforms that build from git with no local disk to
-// mount a file from (Render, Railway, Heroku) run fitguard: the whole
-// config.yaml goes into one environment variable instead.
+// Load reads and parses a YAML config. If FITGUARD_CONFIG is set, its value
+// is used as the file's content instead of reading path: hosts that build
+// from git (Render, Railway, Heroku) have no file to mount. With no file and
+// a provider key in the environment, the config is built from environment
+// variables instead (see FromEnvironment).
 func Load(path string) (*Config, error) {
 	var data []byte
 	fromEnv := false
@@ -146,22 +162,29 @@ func Load(path string) (*Config, error) {
 		var err error
 		data, err = os.ReadFile(path)
 		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
-			// The #1 first-run Docker footgun: a bind mount whose host-side
-			// source doesn't exist yet doesn't fail, it silently creates a
-			// directory there (`docker compose up` before `touch
-			// config.yaml`/`fitguard init` has ever written the file) — and
-			// os.ReadFile's own error for that ("is a directory") gives no
-			// hint why, so this is worth naming outright rather than
-			// making every first-time Docker user rediscover it.
+			// Docker creates a directory when a bind-mounted file doesn't
+			// exist on the host yet. ReadFile's "is a directory" error
+			// doesn't say why, so name the cause.
 			return nil, fmt.Errorf("%s is a directory, not a file — if you're running in Docker, this "+
 				"usually means the config bind-mount's host file didn't exist before the container first "+
 				"started, so Docker created a directory there instead; see docs/guide/deployment-docker.html", path)
 		}
+		if os.IsNotExist(err) && environmentConfigured() {
+			cfg, envErr := FromEnvironment()
+			if envErr != nil {
+				return nil, envErr
+			}
+			if err := cfg.Validate(); err != nil {
+				return nil, fmt.Errorf("configuration from environment variables: %w", err)
+			}
+			return cfg, nil
+		}
 		if err != nil {
-			return nil, fmt.Errorf("reading config %s: %w", path, err)
+			return nil, fmt.Errorf("reading config %s: %w (or configure FitGuard with environment variables instead; see the deployment guide)", path, err)
 		}
 	}
 
+	source := data
 	data = []byte(expandBracedEnvVars(string(data)))
 
 	cfg := &Config{
@@ -173,6 +196,7 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg.FromEnv = fromEnv
+	cfg.source = source
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -190,6 +214,11 @@ func (c *Config) Validate() error {
 	}
 	if c.DataDir == "" {
 		c.DataDir = "."
+	}
+	for id, b := range c.Users {
+		if err := CheckDailyLimit(id, b.DailyLimitUSD); err != nil {
+			return fmt.Errorf("users: %w", err)
+		}
 	}
 	if len(c.Providers) == 0 {
 		return fmt.Errorf("config must define at least one provider under `providers:`")
@@ -216,13 +245,8 @@ func (c *Config) Validate() error {
 	if c.BudgetBackend.Backend != "local" && c.BudgetBackend.Backend != "redis" {
 		return fmt.Errorf(`budget.backend must be "local" or "redis", got %q`, c.BudgetBackend.Backend)
 	}
-	if c.BudgetBackend.Backend == "redis" && c.BudgetBackend.RedisURL == "" {
-		// Reuse the cache's Redis URL if one is set, rather than requiring it twice.
-		if c.Cache.Backend == "redis" && c.Cache.RedisURL != "" {
-			c.BudgetBackend.RedisURL = c.Cache.RedisURL
-		} else {
-			return fmt.Errorf("budget.backend is \"redis\" but budget.redis_url is not set")
-		}
+	if c.BudgetBackend.Backend == "redis" && c.BudgetRedisURL() == "" {
+		return fmt.Errorf("budget.backend is \"redis\" but budget.redis_url is not set")
 	}
 
 	if err := ValidateFallback(c.Fallback, c.Providers); err != nil {
@@ -271,6 +295,13 @@ func (c *Config) Warnings() []string {
 			"every restart. Set `storage: {state: database}` (or use the postgres backend) to keep them")
 	}
 
+	if c.Pinned != nil && !c.Storage.IsPostgres() && IsPostgresURL(os.Getenv("DATABASE_URL")) {
+		warnings = append(warnings, "DATABASE_URL is set but FitGuard is not using it: that is usually your app's "+
+			"database, and migration tools like Alembic or Prisma would try to delete FitGuard's tables there. "+
+			"History and settings are going to a local SQLite file instead, which is lost on every redeploy on "+
+			"hosts without a permanent disk. Give FitGuard its own database with FITGUARD_DATABASE_URL")
+	}
+
 	if len(c.Dashboard.Users) == 0 {
 		warnings = append(warnings, "no dashboard users configured — the /dashboard UI has no login "+
 			"and is visible to anyone who can reach it; run `fitguard reset-dashboard-password` to set one up")
@@ -289,9 +320,10 @@ func maskKey(key string) string {
 }
 
 // Save writes the config to path as YAML, restricting file permissions to
-// owner-only regardless of how the file existed before.
+// owner-only regardless of how the file existed before. Values that came
+// from ${VAR} are written back as ${VAR}, not as the secret itself.
 func Save(path string, cfg *Config) error {
-	data, err := yaml.Marshal(cfg)
+	data, err := marshalKeepingEnvRefs(cfg)
 	if err != nil {
 		return fmt.Errorf("marshaling config: %w", err)
 	}
@@ -320,4 +352,19 @@ func restrictPermissions(path string) error {
 		}
 	}
 	return nil
+}
+
+// BudgetRedisURL is the Redis the budget counters use: budget.redis_url,
+// or the cache's Redis when that is unset, so it needn't be given twice.
+// It is worked out here rather than copied into the config, because a
+// copied value has no ${VAR} reference behind it and saving the config
+// would write the expanded password into the file.
+func (c *Config) BudgetRedisURL() string {
+	if c.BudgetBackend.RedisURL != "" {
+		return c.BudgetBackend.RedisURL
+	}
+	if c.Cache.Backend == "redis" {
+		return c.Cache.RedisURL
+	}
+	return ""
 }

@@ -1,7 +1,12 @@
+// Interactive prompts that re-ask until the answer is valid. The parse and
+// validate halves are plain functions so they can be tested without a
+// terminal.
+
 package cli
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -41,6 +46,7 @@ func parseIntInRange(raw string, min, max int) (int, error) {
 
 // promptNonNegativeUSD asks question and re-prompts until the answer
 // parses as a non-negative dollar amount. 0 is valid and means unlimited.
+// A typo must be an error, never 0, or it would grant unlimited spend.
 func promptNonNegativeUSD(question string, defaultValue float64) (float64, error) {
 	for {
 		raw, err := pterm.DefaultInteractiveTextInput.
@@ -65,14 +71,17 @@ func parseNonNegativeUSD(raw string) (float64, error) {
 	if err != nil {
 		return 0, fmt.Errorf("%q is not a valid dollar amount — try 5 or 12.50", raw)
 	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%q is not a valid dollar amount — try 5 or 12.50", raw)
+	}
 	if v < 0 {
 		return 0, fmt.Errorf("budget can't be negative, got %v", v)
 	}
 	return v, nil
 }
 
-// minDashboardPasswordLength catches fat-fingering, not a strength
-// policy — this is a local, self-hosted admin account, not a remote one.
+// minDashboardPasswordLength catches slips, it is not a strength policy.
+// Environment-only mode uses the same minimum for FITGUARD_ADMIN_PASSWORD.
 const minDashboardPasswordLength = 8
 
 // promptNewPassword asks for a password twice (masked) and re-prompts

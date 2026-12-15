@@ -241,10 +241,8 @@ func TestSettings_ConcurrentReadsAndWritesAreRaceFree(t *testing.T) {
 	wg.Wait()
 }
 
-// The sharpest edge in the feature: keys: is terminal-only, budgets are
-// dashboard-editable, so removing a user whose key is still live would
-// silently uncap that key. One click, no warning, on a tool whose whole
-// job is capping spend.
+// Removing the budget of a user whose key is still live would uncap that
+// key with one click, so Apply must refuse it.
 func TestSettings_RefusesToOrphanALiveVirtualKey(t *testing.T) {
 	s := NewSettings("", baseConfig()) // keys: sk-guard-abc -> alice
 

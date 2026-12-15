@@ -105,8 +105,8 @@ func TestValidate_RedisBudgetBackendReusesCacheRedisURL(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.BudgetBackend.RedisURL != "redis://cache-host:6379/0" {
-		t.Fatalf("expected budget.redis_url to fall back to cache.redis_url, got %q", cfg.BudgetBackend.RedisURL)
+	if cfg.BudgetRedisURL() != "redis://cache-host:6379/0" {
+		t.Fatalf("expected budget.redis_url to fall back to cache.redis_url, got %q", cfg.BudgetRedisURL())
 	}
 }
 
@@ -119,8 +119,8 @@ func TestValidate_RedisBudgetBackendExplicitURLNotOverridden(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if cfg.BudgetBackend.RedisURL != "redis://budget-host:6379/1" {
-		t.Fatalf("explicit budget.redis_url was overwritten, got %q", cfg.BudgetBackend.RedisURL)
+	if cfg.BudgetRedisURL() != "redis://budget-host:6379/1" {
+		t.Fatalf("explicit budget.redis_url was overwritten, got %q", cfg.BudgetRedisURL())
 	}
 }
 
@@ -227,11 +227,9 @@ func TestLoad_ExpandsBracedEnvVars(t *testing.T) {
 	}
 }
 
-// TestLoad_DirectoryAtConfigPathGivesActionableError is the fix for the
-// #1 first-run Docker footgun: `docker compose up` before config.yaml
-// exists on the host makes Docker silently bind-mount a directory there
-// instead of failing, and the raw os.ReadFile error ("is a directory")
-// gives no hint why — this confirms Load names the actual cause instead.
+// `docker compose up` before config.yaml exists on the host makes Docker
+// create a directory there. Load must name that cause, not just say "is a
+// directory".
 func TestLoad_DirectoryAtConfigPathGivesActionableError(t *testing.T) {
 	dir := t.TempDir() + "/config.yaml"
 	if err := os.Mkdir(dir, 0o755); err != nil {
@@ -262,12 +260,9 @@ func TestLoad_UsesFITGUARD_CONFIGWithoutReadingPath(t *testing.T) {
 	}
 }
 
-// A bcrypt hash (dashboard.users[].password_hash) is a bare string like
-// $2a$10$..., which happens to look like shell variable syntax. Load must
-// not mangle it: only the ${VAR} braced form is env-var expansion, bare
-// $VAR is passed through unchanged. This is a regression test for exactly
-// that bug — a real bcrypt hash silently corrupted on every config load,
-// locking every dashboard password reset out immediately.
+// A bcrypt hash ($2a$10$...) looks like shell variables. Only ${VAR} is
+// expanded, so the hash must load unchanged; otherwise every dashboard
+// login breaks.
 func TestLoad_DoesNotMangleBareDollarSignsLikeBcryptHashes(t *testing.T) {
 	const hash = "$2a$10$XxDD2tqME/V4A2/IoFKWNezWxOK8QuzEG5mf3y5.qoupJIA/vX2PG"
 	path := writeTempConfig(t, "providers:\n  openai:\n    api_key: sk-test\n"+
@@ -327,11 +322,9 @@ func TestSave_CreatesFileOwnerOnly(t *testing.T) {
 	}
 }
 
-// The subtle case: os.WriteFile applies its mode only when it creates the
-// file. Rewriting a config.yaml that already existed as 0644 (hand-made,
-// restored from backup, COPYd into an image) used to leave it readable by
-// every local account, including after `fitguard reset-dashboard-password`
-// wrote a fresh secret into it.
+// os.WriteFile applies its mode only when it creates the file, so a
+// config.yaml that already existed as 0644 (hand-made, restored, COPYd
+// into an image) must be tightened on save.
 func TestSave_TightensPermissionsOnPreExistingLooseFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
 

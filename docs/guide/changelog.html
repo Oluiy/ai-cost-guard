@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Changelog — FitGuard</title>
+<meta name="description" content="What changed in each FitGuard release, with upgrade notes." />
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22><path d=%22M12 1.3 20.7 4.6V11.1C20.7 17.1 17 21.3 12 22.9 7 21.3 3.3 17.1 3.3 11.1V4.6Z%22 fill=%22%233987e5%22/><rect x=%229.2%22 y=%228%22 width=%222.4%22 height=%228%22 rx=%221.2%22 fill=%22%2304101f%22/><rect x=%2212.4%22 y=%228%22 width=%222.4%22 height=%228%22 rx=%221.2%22 fill=%22%2304101f%22/></svg>" />
+<link rel="stylesheet" href="../assets/css/style.css" />
+</head>
+<body data-site-root="../">
+<div class="grid-bg"></div>
+
+<header class="site-header">
+  <a class="brand" href="../index.html">
+    <span class="mark"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M12 1.3 20.7 4.6V11.1C20.7 17.1 17 21.3 12 22.9 7 21.3 3.3 17.1 3.3 11.1V4.6Z" fill="#3987e5"/><rect x="9.2" y="8" width="2.4" height="8" rx="1.2" fill="#04101f"/><rect x="12.4" y="8" width="2.4" height="8" rx="1.2" fill="#04101f"/></svg></span>
+    FitGuard
+  </a>
+  <nav class="top-links">
+    <a href="../index.html">Home</a>
+    <a href="./getting-started.html">Guide</a>
+    <a href="./api-reference.html">API</a>
+    <a href="./configuration.html">Configuration</a>
+    <a href="./deployment.html">Deployment</a>
+  </nav>
+  <div class="spacer"></div>
+  <div class="header-actions">
+    <button class="search-trigger" data-search-open type="button">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M21 21l-4.3-4.3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Search docs</span>
+      <span class="kbd"><kbd>&#8984;</kbd><kbd>K</kbd></span>
+    </button>
+    <button class="theme-toggle" data-theme-toggle type="button" aria-label="Toggle theme">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M12 3v2M12 19v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M3 12h2M19 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="12" r="4.5" stroke="currentColor" stroke-width="1.8"/></svg>
+    </button>
+    <a class="sponsor-link" href="https://github.com/sponsors/Oluiy" target="_blank" rel="noopener">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7.655 14.916 8 14.25l.345.666a.752.752 0 0 1-.69 0Zm0 0L8 14.25l.345.666.002-.001.006-.003.018-.01a7.643 7.643 0 0 0 .31-.17 22.075 22.075 0 0 0 3.433-2.414C13.956 10.731 16 8.35 16 5.5 16 2.836 13.914 1 11.75 1 10.203 1 8.847 1.802 8 3.02 7.153 1.802 5.797 1 4.25 1 2.086 1 0 2.836 0 5.5c0 2.85 2.044 5.231 3.885 6.818a22.08 22.08 0 0 0 3.744 2.584l.018.01.006.003h.002Z"/></svg>
+      <span>Sponsor</span>
+    </a>
+    <a class="gh-icon" href="https://github.com/Oluiy/ai-cost-guard" target="_blank" rel="noopener" aria-label="GitHub">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5C5.65.5.5 5.66.5 12.03c0 5.1 3.29 9.42 7.86 10.95.58.1.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.88-1.54-3.88-1.54-.52-1.34-1.28-1.7-1.28-1.7-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.2 1.77 1.2 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11 11 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.64 1.59.24 2.76.12 3.05.74.8 1.18 1.83 1.18 3.09 0 4.42-2.69 5.4-5.25 5.68.42.36.78 1.07.78 2.16 0 1.56-.02 2.81-.02 3.19 0 .31.21.67.8.56A10.53 10.53 0 0 0 23.5 12.03C23.5 5.66 18.35.5 12 .5Z"/></svg>
+    </a>
+    <a class="btn btn-primary" href="./getting-started.html">Get started</a>
+  </div>
+</header>
+
+<div class="guide-layout">
+  <aside class="guide-sidebar">
+    <div class="group">
+      <div class="group-label">Start</div>
+      <details>
+        <summary>Getting started</summary>
+        <a href="./getting-started.html">Overview</a>
+        <a href="./getting-started-example.html">Full example</a>
+      </details>
+      <a href="./how-it-works.html">How it works</a>
+    </div>
+    <div class="group">
+      <div class="group-label">Reference</div>
+      <a href="./configuration.html">Configuration</a>
+      <a href="./providers.html">Providers</a>
+      <a href="./api-reference.html">API reference</a>
+      <a href="./commands.html">CLI reference</a>
+    </div>
+    <div class="group">
+      <div class="group-label">Operate</div>
+      <a href="./deployment.html">Deployment</a>
+      <a href="./troubleshooting.html">Troubleshooting</a>
+      <a href="./changelog.html" class="active">Changelog</a>
+    </div>
+  </aside>
+
+  <article class="guide-content">
+    <h1>Changelog</h1>
+    <p class="dek">What changed in each release. Read the upgrade notes before moving to a new version.</p>
+
+    <h2 id="v0-1-3">0.1.3 (unreleased)</h2>
+
+    <h3 id="v0-1-3-upgrade">Upgrade notes</h3>
+    <p>These change how an existing setup behaves. Read them before upgrading.</p>
+    <ul>
+      <li><strong>Check <code class="inline">config.yaml</code> for real keys written by 0.1.2.</strong> In 0.1.2, if <code class="inline">config.yaml</code> used <code class="inline">${VAR}</code> references (for example <code class="inline">api_key: ${OPENAI_API_KEY}</code>), two actions replaced them with the actual values from your environment: saving settings in the dashboard, and running <code class="inline">fitguard reset-password</code>. If you did either, open <code class="inline">config.yaml</code>, put the <code class="inline">${VAR}</code> references back, and rotate any key that was written there. 0.1.3 keeps the references when it saves. You are not affected if you never did either action, or if your keys were always written directly in the file.</li>
+      <li><strong>FitGuard listens only on 127.0.0.1 when it is unprotected.</strong> If no FitGuard key is configured, or no dashboard login is set, FitGuard accepts connections only from the same machine, and prints a warning saying so. A Docker container started this way cannot be reached from outside the container. To fix it, add a key and a login, or set <code class="inline">FITGUARD_ALLOW_OPEN=true</code> if you really want it open.</li>
+      <li><strong>Running from environment variables alone now needs a key and a login.</strong> When there is no config file and FitGuard is set up only through <code class="inline">FITGUARD_*</code> variables, it refuses to start unless these are set:
+        <ul>
+          <li>a key and its budget: <code class="inline">FITGUARD_KEY</code> with <code class="inline">FITGUARD_DAILY_LIMIT_USD</code>, or <code class="inline">FITGUARD_KEYS</code></li>
+          <li>a dashboard password: <code class="inline">FITGUARD_ADMIN_PASSWORD</code></li>
+        </ul>
+        <code class="inline">FITGUARD_ALLOW_OPEN=true</code> skips this check.</li>
+      <li><strong>Models FitGuard doesn't know are priced higher:</strong> $15 per 1M input tokens and $75 per 1M output tokens (was $2 and $6). A low guess let users spend far more than their budget on an expensive model. If you use a model that isn't in the price table, add its real price under <code class="inline">pricing:</code> in the config.</li>
+      <li><strong>Requests without <code class="inline">max_tokens</code> hold back more of the budget.</strong> Before each request, FitGuard sets aside its worst-case cost and refunds the difference when the real cost is known. With no <code class="inline">max_tokens</code> (or <code class="inline">max_completion_tokens</code>), it now assumes 16,384 output tokens (was 4,096). For Claude it assumes 1,024, because that is the limit FitGuard sends to Anthropic. Users with small budgets on expensive models may be refused sooner. Setting <code class="inline">max_tokens</code> on the request fixes it.</li>
+      <li><strong>Each user has their own cache.</strong> A cached answer is only returned to the user who caused it. Two users sending the same prompt each pay once. Entries cached by 0.1.2 are no longer used and expire on their own.</li>
+      <li><strong>Invalid requests return the provider's error, not 502.</strong> When the provider rejects a request as invalid (for example HTTP 400 for a bad parameter, or 404 for an unknown model), you now get that status code and the provider's message. The fallback models are not tried, because they would reject the same request. Provider responses 401, 403, 408 and 429 still move on to the fallback models, and return 502 if all of them fail.</li>
+    </ul>
+
+    <h3 id="v0-1-3-added">Added</h3>
+    <ul>
+      <li><strong>Postgres</strong> as an alternative to the local SQLite file (<code class="inline">storage:</code> in the config), for hosts without a permanent disk. FitGuard's tables there are prefixed <code class="inline">fitguard_</code> (the request log is <code class="inline">fitguard_requests</code>) so they don't clash with your application's tables.</li>
+      <li><strong>Settings stored in the database</strong> (<code class="inline">storage.state: database</code>). Keys, budgets, logins and other dashboard settings survive a redeploy, and several FitGuard instances share them.</li>
+      <li><strong>Configuration from environment variables only</strong>, with no config file, for hosts like Render and Railway.</li>
+      <li><strong><code class="inline">fitguard migrate</code></strong> creates or updates the database tables. <code class="inline">--print-sql --grant-to &lt;user&gt;</code> prints the SQL and the grants for a database user with limited rights.</li>
+      <li><strong><code class="inline">fitguard import-history</code></strong> copies request history from SQLite into Postgres.</li>
+      <li><strong>New endpoints:</strong>
+        <ul>
+          <li><code class="inline">GET /v1/models</code>, the list of models you can use. Chat apps need it for their model menu.</li>
+          <li>The Responses API, <code class="inline">/v1/responses</code> (OpenAI and Groq only).</li>
+          <li>The Batch API, <code class="inline">/v1/files</code> and <code class="inline">/v1/batches</code> (OpenAI and Groq only).</li>
+        </ul>
+      </li>
+      <li><strong>Cost breakdown per request</strong> in the dashboard: input, cached input, output, the rate used, and what the cache saved.</li>
+      <li><strong>More accurate prices:</strong> cached input tokens (prompt text the provider has seen recently, billed at a discount) and Anthropic cache writes are priced at their own rates. Server-side tools such as web search are counted and flagged, though their fees are not yet included in the cost.</li>
+      <li><strong>Prices for images and audio in <code class="inline">pricing:</code>:</strong> <code class="inline">per_image</code>, <code class="inline">per_minute_audio</code>, <code class="inline">per_1k_chars_audio</code>.</li>
+      <li><strong>A container image</strong> on GitHub's registry (GHCR), and deploy files for Render and Fly.io.</li>
+      <li><strong>Newer OpenAI request fields work with Claude and Gemini:</strong> <code class="inline">max_completion_tokens</code> (the newer name for <code class="inline">max_tokens</code>) and the <code class="inline">developer</code> role (the newer name for <code class="inline">system</code>).</li>
+    </ul>
+
+    <h3 id="v0-1-3-fixed">Fixed</h3>
+    <ul>
+      <li><strong>Choosing a provider with a prefix works.</strong> A model written as <code class="inline">groq/llama-3.1-8b-instant</code> was sent to Groq with the prefix still on, so Groq returned 404, and it was charged the unknown-model price. The prefix is now removed before the call and ignored for pricing.</li>
+      <li><strong>Streams that stop early are charged.</strong> A stream that ended before the provider's final message used to be logged as $0. It is now charged an estimate and is never cached. The same applies when the provider sends no token counts.</li>
+      <li><strong>The worst-case estimate is no longer too low:</strong>
+        <ul>
+          <li><code class="inline">n</code> (asking for several replies) multiplies the estimate.</li>
+          <li><code class="inline">max_completion_tokens</code> is read, not just <code class="inline">max_tokens</code>.</li>
+          <li>A huge <code class="inline">max_tokens</code> such as <code class="inline">1e300</code> used to produce a negative estimate, which freed budget instead of holding it. Values are now capped at 1,000,000.</li>
+        </ul>
+      </li>
+      <li><strong>Requests that use web search or code tools are not cached</strong>, so nobody gets an old search result as a new answer.</li>
+      <li><strong><code class="inline">o1-pro</code> and similar models get their own price.</strong> They used to be priced as their much cheaper base model (<code class="inline">o1</code>).</li>
+      <li><strong>Images, speech and transcription for a model with no known price are refused</strong> (HTTP 400) instead of being logged as free.</li>
+      <li><strong>Transcriptions in <code class="inline">json</code>, <code class="inline">text</code>, <code class="inline">srt</code> or <code class="inline">vtt</code> format are charged.</strong> These formats don't report the audio length, so the cost is estimated from the file size.</li>
+      <li><strong>Redis budgets respect <code class="inline">fail_closed</code>.</strong> If Redis is down and <code class="inline">budget.fail_closed</code> is on, requests are refused instead of let through.</li>
+      <li><strong>Batches still running count against the budget</strong> when the same user starts another batch.</li>
+      <li><strong>Invalid budgets are refused:</strong> negative numbers, <code class="inline">NaN</code> and infinity.</li>
+      <li><strong>Long requests finish.</strong> Calls to providers no longer time out after 120 seconds. Uploads to <code class="inline">/v1/audio/transcriptions</code> and <code class="inline">/v1/files</code> get 10 minutes, so large files on slow connections arrive.</li>
+      <li><strong>Dashboard saves stick.</strong> A background settings refresh, every 30 seconds, could undo a save made at the same moment.</li>
+      <li><strong>Groq text-to-speech:</strong> the voice, format and text length are checked before the call, with a message saying which one is wrong.</li>
+      <li><strong>VPS guide:</strong> its file permissions stopped FitGuard from reading its own config.</li>
+    </ul>
+
+    <h3 id="v0-1-3-security">Security</h3>
+    <ul>
+      <li><strong>The dashboard login limit can't be dodged.</strong> A caller could send a fake <code class="inline">X-Forwarded-For</code> header to look like a new address on every try. FitGuard now uses the address seen by your proxy (set in <code class="inline">trusted_proxies</code>).</li>
+      <li><strong>Removing a key from the environment disables it.</strong> Before, a key removed from <code class="inline">FITGUARD_KEY</code> or <code class="inline">FITGUARD_KEYS</code> kept working because a copy was saved. Changing <code class="inline">FITGUARD_ADMIN_USERNAME</code> now removes the old login and signs everyone out of the dashboard.</li>
+      <li><strong>Database passwords stay secret.</strong> Redis and Postgres passwords are no longer written to <code class="inline">config.yaml</code> or printed in startup logs.</li>
+      <li><strong><code class="inline">fitguard migrate --grant-to</code> grants access to FitGuard's own tables only</strong>, not every table in the database schema.</li>
+      <li><strong>Users can't see each other's cached answers</strong> (see "Each user has their own cache" above).</li>
+      <li><strong><code class="inline">fitguard init</code> writes <code class="inline">fitguard.env</code> readable by its owner only</strong> (file mode 0600), since it holds keys.</li>
+    </ul>
+
+    <h2 id="v0-1-2">0.1.2 (2026-08-28)</h2>
+    <ul>
+      <li>Updated model prices.</li>
+      <li><code class="inline">FITGUARD_CONFIG</code>: put the whole config in one environment variable, for hosts with no file to mount.</li>
+      <li><code class="inline">docker-compose.yml</code> for running FitGuard locally.</li>
+      <li>Shorter, clearer docs.</li>
+    </ul>
+
+    <h2 id="v0-1-1">0.1.1 (2026-08-26)</h2>
+    <ul>
+      <li>Gemini as a provider.</li>
+      <li>Dashboard login, and security hardening.</li>
+      <li>More models in the price table, each linked to its provider.</li>
+      <li>Full install, setup and deploy docs.</li>
+      <li>The npm package (<code class="inline">npm install -g fitguard</code>).</li>
+    </ul>
+
+    <h2 id="first">Before 0.1.1 (first commit, 2026-08-20, not released)</h2>
+    <ul>
+      <li>An OpenAI-compatible gateway with a daily budget per key, a response cache, fallback models, a request log and a dashboard. It supported OpenAI-compatible providers and Anthropic.</li>
+    </ul>
+
+    <div class="page-nav">
+      <a href="./troubleshooting.html"><span class="label">Previous</span>Troubleshooting</a>
+      <a href="../index.html" class="next"><span class="label">Next</span>Home</a>
+    </div>
+  </article>
+
+  <aside class="guide-toc">
+    <div class="label">On this page</div>
+    <a href="#v0-1-3">0.1.3</a>
+    <a href="#v0-1-3-upgrade">Upgrade notes</a>
+    <a href="#v0-1-2">0.1.2</a>
+    <a href="#v0-1-1">0.1.1</a>
+    <a href="#first">Before 0.1.1</a>
+  </aside>
+</div>
+<footer class="site-footer">
+  <p>FitGuard is Apache 2.0 licensed. <a href="https://github.com/Oluiy/ai-cost-guard" target="_blank" rel="noopener">View source on GitHub</a>.</p>
+</footer>
+
+<div class="search-overlay" id="search-overlay">
+  <div class="search-panel">
+    <div class="search-input-row">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="2"/><path d="M21 21l-4.3-4.3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <input id="search-input" type="text" placeholder="Search the docs&hellip;" autocomplete="off" spellcheck="false" />
+      <kbd>Esc</kbd>
+    </div>
+    <div class="search-results" id="search-results"></div>
+  </div>
+</div>
+
+<script src="../assets/js/search-index.js"></script>
+<script src="../assets/js/app.js"></script>
+</body>
+</html>
